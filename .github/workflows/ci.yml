@@ -531,3 +531,58 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --no-verify -p ${{ matrix.crate }}
+
+  benchmark:
+    name: benchmark (java vs rust)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - run: command -v /usr/bin/time >/dev/null || (sudo apt-get update && sudo apt-get install -y time)
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/hg-toolchain
+          key: hg-toolchain-1.7.0
+      - run: |
+          mkdir -p ~/.cache/hg-toolchain /tmp/hg-java
+          TAR=~/.cache/hg-toolchain/apache-hugegraph-toolchain-1.7.0.tar.gz
+          if [[ ! -s "$TAR" ]]; then
+            curl -fsSL "https://dlcdn.apache.org/hugegraph/1.7.0/apache-hugegraph-toolchain-1.7.0.tar.gz" -o "$TAR" \
+              || curl -fsSL "https://archive.apache.org/dist/hugegraph/1.7.0/apache-hugegraph-toolchain-1.7.0.tar.gz" -o "$TAR" \
+              || curl -fsSL "https://archive.apache.org/dist/incubator/hugegraph/1.7.0/apache-hugegraph-toolchain-incubating-1.7.0.tar.gz" -o "$TAR"
+          fi
+          tar -xzf "$TAR" -C /tmp/hg-java
+      - run: cargo build --release -p hugegraph
+      - run: |
+          LOADER_DIR="$(find /tmp/hg-java -maxdepth 3 -type d -name 'apache-hugegraph-loader-*' | head -n 1)"
+          set -o pipefail
+          bash tests/benches/run_bench.sh \
+            --hugegraph target/release/hugegraph \
+            --java-loader "$LOADER_DIR" \
+            --url http://127.0.0.1:8080 \
+            --vertices 20000 \
+            --edges 50000 \
+            --threads 8 \
+            | tee bench.txt
+          {
+            echo "## Java 1.7.0 vs Rust Benchmark"
+            echo '```'
+            cat bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

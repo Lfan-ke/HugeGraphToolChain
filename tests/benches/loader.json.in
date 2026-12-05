@@ -1,0 +1,36 @@
+{
+  "vertices": [
+    {
+      "label": "person",
+      "input": {
+        "type": "file",
+        "path": "@VERTICES@",
+        "format": "CSV",
+        "header": ["id", "name", "age"],
+        "charset": "UTF-8"
+      },
+      "field_mapping": {
+        "id": "id",
+        "name": "name",
+        "age": "age"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "label": "knows",
+      "source": ["src"],
+      "target": ["dst"],
+      "input": {
+        "type": "file",
+        "path": "@EDGES@",
+        "format": "CSV",
+        "header": ["src", "dst", "weight"],
+        "charset": "UTF-8"
+      },
+      "field_mapping": {
+        "weight": "weight"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+.*
+!.git*
+!.asf.yaml
+!.github/
+target/
+*.lock
+_*
+*.rs.bk
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+DESIGN.md

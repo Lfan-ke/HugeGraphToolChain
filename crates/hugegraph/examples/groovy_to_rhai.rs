@@ -24,7 +24,7 @@ use hugegraph::loader::{FieldTransform, RhaiTransform};
 fn main() -> Result<()> {
     let transform = RhaiTransform::compile(
         r#"
-        row.name = row.name.trim();
+        row.name.trim();
         row
         "#,
     )?;

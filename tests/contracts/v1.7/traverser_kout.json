@@ -1,0 +1,32 @@
+{
+  "id": "traverser.kout",
+  "profile": "graphspace",
+  "upstream_ref": "KoutAPI#post",
+  "rust_target": "TraverserHandle::kout",
+  "request": {
+    "method": "POST",
+    "path": "/graphspaces/DEFAULT/graphs/hugegraph/traversers/kout",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "source": "1:marko",
+      "direction": "BOTH",
+      "label": null,
+      "max_depth": 1,
+      "nearest": true,
+      "count_only": false,
+      "max_degree": null,
+      "capacity": null,
+      "limit": null
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "size": 1,
+      "vertices": ["1:vadas"]
+    }
+  },
+  "ignored_paths": []
+}

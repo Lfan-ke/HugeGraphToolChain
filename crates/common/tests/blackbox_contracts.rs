@@ -111,3 +111,19 @@ fn atomic_fs_compression_relpath_and_properties() {
     assert_eq!(props["k2"], "v2");
     assert_eq!(props["k3"], "hello!");
 }
+
+#[test]
+fn cancelled_error_is_not_retryable_and_zstd_roundtrips() {
+    let cancelled = Error::new(ErrorKind::Cancelled, "interrupted");
+    assert!(!cancelled.is_retryable());
+    assert!(CompressionCodec::None.compress(b"abc").unwrap() == b"abc");
+    assert!(CompressionCodec::Gzip.decompress(b"not-gzip").is_err());
+
+    #[cfg(feature = "zstd")]
+    {
+        let compressed = CompressionCodec::Zstd.compress(b"zstd-payload").unwrap();
+        let restored = CompressionCodec::Zstd.decompress(&compressed).unwrap();
+        assert_eq!(restored, b"zstd-payload");
+        assert!(CompressionCodec::Zstd.decompress(b"bad-zstd").is_err());
+    }
+}

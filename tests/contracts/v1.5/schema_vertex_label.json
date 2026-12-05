@@ -1,0 +1,38 @@
+{
+  "id": "schema.vertex_label.create",
+  "profile": "legacy",
+  "upstream_ref": "SchemaAPI#addVertexLabel",
+  "rust_target": "SchemaHandle::create_vertex_label",
+  "request": {
+    "method": "POST",
+    "path": "/graphs/hugegraph/schema/vertexlabels",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "person",
+      "id_strategy": "PRIMARY_KEY",
+      "primary_keys": ["name"],
+      "properties": ["name", "age"],
+      "nullable_keys": ["age"],
+      "ttl": 0,
+      "ttl_start_time": null,
+      "enable_label_index": true,
+      "user_data": {}
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "id": 1,
+      "name": "person",
+      "id_strategy": "PRIMARY_KEY",
+      "primary_keys": ["name"],
+      "properties": ["name", "age"],
+      "nullable_keys": ["age"],
+      "enable_label_index": true,
+      "user_data": {}
+    }
+  },
+  "ignored_paths": []
+}

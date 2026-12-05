@@ -1,0 +1,27 @@
+{
+  "id": "graph.vertices.batch",
+  "profile": "legacy",
+  "upstream_ref": "VerticesAPI#create",
+  "rust_target": "GraphHandle::create_vertices",
+  "request": {
+    "method": "POST",
+    "path": "/graphs/hugegraph/graph/vertices/batch",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": [
+      {
+        "label": "person",
+        "properties": {
+          "name": "marko",
+          "age": 29
+        }
+      }
+    ]
+  },
+  "response": {
+    "status": 201,
+    "body": ["1:marko"]
+  },
+  "ignored_paths": []
+}

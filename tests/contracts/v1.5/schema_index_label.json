@@ -1,0 +1,37 @@
+{
+  "id": "schema.index_label.create",
+  "profile": "legacy",
+  "upstream_ref": "SchemaAPI#addIndexLabel",
+  "rust_target": "SchemaHandle::create_index_label",
+  "request": {
+    "method": "POST",
+    "path": "/graphs/hugegraph/schema/indexlabels",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "personByAge",
+      "base_type": "VERTEX_LABEL",
+      "base_value": "person",
+      "index_type": "RANGE",
+      "fields": ["age"],
+      "user_data": {}
+    }
+  },
+  "response": {
+    "status": 202,
+    "body": {
+      "index_label": {
+        "id": 1,
+        "name": "personByAge",
+        "base_type": "VERTEX_LABEL",
+        "base_value": "person",
+        "index_type": "RANGE",
+        "fields": ["age"],
+        "user_data": {}
+      },
+      "task_id": 1
+    }
+  },
+  "ignored_paths": []
+}

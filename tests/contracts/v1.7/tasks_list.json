@@ -1,0 +1,27 @@
+{
+  "id": "tasks.list",
+  "profile": "graphspace",
+  "upstream_ref": "TaskAPI#list",
+  "rust_target": "TasksHandle::list",
+  "request": {
+    "method": "GET",
+    "path": "/graphspaces/DEFAULT/graphs/hugegraph/tasks",
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "tasks": [
+        {
+          "id": 1,
+          "task_type": "gremlin",
+          "task_name": "test-task",
+          "task_status": "success",
+          "task_progress": 100
+        }
+      ]
+    }
+  },
+  "ignored_paths": []
+}

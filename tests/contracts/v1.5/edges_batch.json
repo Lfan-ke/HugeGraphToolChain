@@ -1,0 +1,30 @@
+{
+  "id": "graph.edges.batch",
+  "profile": "legacy",
+  "upstream_ref": "EdgesAPI#create",
+  "rust_target": "GraphHandle::create_edges",
+  "request": {
+    "method": "POST",
+    "path": "/graphs/hugegraph/graph/edges/batch",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": [
+      {
+        "label": "knows",
+        "outV": "1:marko",
+        "inV": "1:vadas",
+        "outVLabel": "person",
+        "inVLabel": "person",
+        "properties": {
+          "date": "2020-01-01"
+        }
+      }
+    ]
+  },
+  "response": {
+    "status": 201,
+    "body": ["S1:marko>1>>S1:vadas"]
+  },
+  "ignored_paths": []
+}

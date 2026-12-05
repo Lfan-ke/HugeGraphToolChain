@@ -1,0 +1,23 @@
+{
+  "id": "variables.set",
+  "profile": "modern",
+  "upstream_ref": "VariablesAPI#set",
+  "rust_target": "VariablesHandle::set",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/graphspaces/DEFAULT/graphs/hugegraph/variables/env",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "data": "prod"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "env": "prod"
+    }
+  },
+  "ignored_paths": []
+}

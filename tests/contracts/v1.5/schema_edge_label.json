@@ -1,0 +1,42 @@
+{
+  "id": "schema.edge_label.create",
+  "profile": "legacy",
+  "upstream_ref": "SchemaAPI#addEdgeLabel",
+  "rust_target": "SchemaHandle::create_edge_label",
+  "request": {
+    "method": "POST",
+    "path": "/graphs/hugegraph/schema/edgelabels",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "knows",
+      "source_label": "person",
+      "target_label": "person",
+      "frequency": "DEFAULT",
+      "properties": ["date"],
+      "sort_keys": [],
+      "nullable_keys": [],
+      "ttl": 0,
+      "ttl_start_time": null,
+      "enable_label_index": true,
+      "user_data": {}
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "id": 1,
+      "name": "knows",
+      "source_label": "person",
+      "target_label": "person",
+      "frequency": "DEFAULT",
+      "properties": ["date"],
+      "sort_keys": [],
+      "nullable_keys": [],
+      "enable_label_index": true,
+      "user_data": {}
+    }
+  },
+  "ignored_paths": []
+}

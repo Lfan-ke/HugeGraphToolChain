@@ -495,3 +495,25 @@ async fn offline_postgres_mysql_kafka_sources_cover_discover_and_connect_error()
         }
     }
 }
+
+#[tokio::test]
+async fn line_framer_edge_cases_and_corrupted_checkpoint() {
+    use hugegraph_loader::{CheckpointStore, FileCheckpointStore, LineFramer};
+
+    assert!(LineFramer::with_chunk_size(&b""[..], 0, 4).is_err());
+
+    let mut framer = LineFramer::with_chunk_size(&b"abc\r\ndef\rghi"[..], 16, 2).unwrap();
+    assert_eq!(framer.next_line().await.unwrap().unwrap().text, "abc");
+    assert_eq!(framer.next_line().await.unwrap().unwrap().text, "def");
+    assert_eq!(framer.next_line().await.unwrap().unwrap().text, "ghi");
+    assert!(framer.next_line().await.unwrap().is_none());
+
+    let mut small = LineFramer::new(&b"12345\n"[..], 4).unwrap();
+    assert!(small.next_line().await.is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bad_ckpt = tmp.path().join("bad_ckpt.json");
+    std::fs::write(&bad_ckpt, "{invalid json").unwrap();
+    let store = FileCheckpointStore::new(&bad_ckpt);
+    assert!(store.load().await.is_err());
+}

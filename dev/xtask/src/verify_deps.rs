@@ -40,6 +40,7 @@ pub fn run() -> Result<(), String> {
     verify_crate_dag(&root)?;
     verify_zero_unsafe(&root)?;
     verify_safety_comments(&root)?;
+    verify_formal_verification_deps(&root)?;
     verify_git_hygiene(&root)?;
     println!("verify-deps: all checks passed");
     Ok(())
@@ -247,49 +248,88 @@ fn verify_zero_unsafe(root: &Path) -> Result<(), String> {
 }
 
 fn verify_safety_comments(root: &Path) -> Result<(), String> {
-    let verify_src = root.join("crates/verify/src");
-    if !verify_src.exists() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(&verify_src)
-        .map_err(|e| format!("failed to read {}: {e}", verify_src.display()))?
-    {
-        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+    for rel in ["crates/verify/src", "crates/verify/tests"] {
+        let dir = root.join(rel);
+        if !dir.exists() {
             continue;
         }
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let lines: Vec<&str> = raw.lines().collect();
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("//") || trimmed.starts_with("#[unsafe") {
+        for entry in
+            fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?
+        {
+            let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
                 continue;
             }
-            let has_unsafe_block = trimmed.starts_with("unsafe {")
-                || trimmed.contains(" unsafe {")
-                || trimmed.starts_with("unsafe{");
-            if has_unsafe_block {
-                let prev = idx
-                    .checked_sub(1)
-                    .and_then(|i| lines.get(i))
-                    .map(|l| l.trim())
-                    .unwrap_or("");
-                let prev2 = idx
-                    .checked_sub(2)
-                    .and_then(|i| lines.get(i))
-                    .map(|l| l.trim())
-                    .unwrap_or("");
-                if !prev.starts_with("// SAFETY:") && !prev2.starts_with("// SAFETY:") {
-                    return Err(format!(
-                        "unsafe block missing preceding `// SAFETY:` comment at {}:{}",
-                        path.display(),
-                        idx + 1
-                    ));
+            let raw = fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let lines: Vec<&str> = raw.lines().collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") || trimmed.starts_with("#[unsafe") {
+                    continue;
+                }
+                let has_unsafe_block = trimmed.starts_with("unsafe {")
+                    || trimmed.contains(" unsafe {")
+                    || trimmed.starts_with("unsafe{");
+                if has_unsafe_block {
+                    let prev = idx
+                        .checked_sub(1)
+                        .and_then(|i| lines.get(i))
+                        .map(|l| l.trim())
+                        .unwrap_or("");
+                    let prev2 = idx
+                        .checked_sub(2)
+                        .and_then(|i| lines.get(i))
+                        .map(|l| l.trim())
+                        .unwrap_or("");
+                    if !prev.starts_with("// SAFETY:") && !prev2.starts_with("// SAFETY:") {
+                        return Err(format!(
+                            "unsafe block missing preceding `// SAFETY:` comment at {}:{}",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn verify_formal_verification_deps(root: &Path) -> Result<(), String> {
+    let verify_toml = root.join("crates/verify/Cargo.toml");
+    let raw = fs::read_to_string(&verify_toml)
+        .map_err(|e| format!("failed to read {}: {e}", verify_toml.display()))?;
+    let parsed: toml::Value =
+        toml::from_str(&raw).map_err(|e| format!("invalid {}: {e}", verify_toml.display()))?;
+    let dev_deps = parsed
+        .get("dev-dependencies")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| "crates/verify/Cargo.toml missing [dev-dependencies]".to_owned())?;
+    for required in ["bolero", "loom"] {
+        if !dev_deps.contains_key(required) {
+            return Err(format!(
+                "crates/verify/Cargo.toml [dev-dependencies] missing formal verification crate `{required}`"
+            ));
+        }
+    }
+
+    let proofs_rs = root.join("crates/verify/src/proofs.rs");
+    let proofs_raw = fs::read_to_string(&proofs_rs)
+        .map_err(|e| format!("failed to read {}: {e}", proofs_rs.display()))?;
+    if !proofs_raw.contains("#[kani::proof]") {
+        return Err("crates/verify/src/proofs.rs missing #[kani::proof] harnesses".to_owned());
+    }
+
+    let formal_test = root.join("crates/verify/tests/formal_verification.rs");
+    let formal_raw = fs::read_to_string(&formal_test)
+        .map_err(|e| format!("failed to read {}: {e}", formal_test.display()))?;
+    if !formal_raw.contains("bolero::check!") || !formal_raw.contains("loom::model") {
+        return Err(
+            "crates/verify/tests/formal_verification.rs must run both bolero::check! and loom::model"
+                .to_owned(),
+        );
     }
     Ok(())
 }

@@ -75,4 +75,22 @@ mod kani_proofs {
         // SAFETY: `ptr` and `out_len` came directly from `hg_call_with_handler`.
         unsafe { hg_free(ptr, out_len) };
     }
+
+    #[kani::proof]
+    fn prove_roundtrip_preserves_arbitrary_bytes() {
+        let len: usize = kani::any();
+        kani::assume(len <= 16);
+        let input: Vec<u8> = (0..len).map(|_| kani::any()).collect();
+        let mut out_len: u64 = 0;
+        // SAFETY: `input` is valid for `len` bytes and `out_len` is a valid stack pointer.
+        let ptr =
+            unsafe { hg_call_with_handler(input.as_ptr(), len as u64, &mut out_len, echo_handler) };
+        assert!(!ptr.is_null());
+        assert_eq!(out_len as usize, len);
+        // SAFETY: `ptr` is valid for `out_len` bytes returned by `hg_call_with_handler`.
+        let roundtrip = unsafe { std::slice::from_raw_parts(ptr, out_len as usize) };
+        assert_eq!(roundtrip, input.as_slice());
+        // SAFETY: `ptr` and `out_len` came directly from `hg_call_with_handler`.
+        unsafe { hg_free(ptr, out_len) };
+    }
 }

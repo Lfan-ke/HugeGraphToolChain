@@ -172,4 +172,14 @@ fn groovy_multiline_and_traverser_dtos_roundtrip() {
         serde_json::from_value::<KoutRequest>(serde_json::to_value(&kout).unwrap()).unwrap(),
         kout
     );
+
+    let v_str = VertexId::from("v1".to_owned());
+    let v_int = VertexId::from(42i64);
+    assert_eq!(v_str.to_string(), "v1");
+    assert_eq!(v_int.to_string(), "42");
+    assert_ne!(v_str, v_int);
+    let _ = hugegraph_model::EdgeId::new("e1").to_string();
+    let job: hugegraph_model::GremlinJobRequest =
+        serde_json::from_value(serde_json::json!({"gremlin": "g.V().count()"})).unwrap();
+    let _ = serde_json::to_value(job).unwrap();
 }

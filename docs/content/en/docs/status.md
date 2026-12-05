@@ -16,15 +16,15 @@ weight: 6
 | Backup & Dump | `hugegraph-backup` (`manifest.json` + `blake3`, gzip/zstd/zip, `ObjectStoreArchive`, legacy Java reader, JSON/JSONL/KG) | Implemented |
 | Loader | `hugegraph-loader` (`LineFramer`, V2 `struct.json` + `load.toml`, bisection, checkpoints, `retry_failures`, Parquet/Postgres/MySQL/Kafka/ObjectStore/WebHDFS/Rhai) | Implemented |
 | Tools & CLI | `hugegraph-tools`, `hugegraph` (`17 MB` single binary, modern subcommands + Java aliases, `deploy/Dockerfile`) | Implemented |
-| Formal Verification | `hugegraph-ffi` (`crates/verify`, isolated `unsafe` C-ABI/JNI boundary, `5` Kani harnesses) | Implemented |
+| Formal Verification | `hugegraph-ffi` (`crates/verify`, isolated `unsafe` C-ABI/JNI boundary, `10` Kani proofs + `bolero` + `loom` + `miri`) | Implemented |
 | PD / HStore / Vermeer | gRPC-based distributed storage/compute | Phase 2 |
 
 ## Verification Metrics
 
 | Gate | Verified Result |
 | :---: | :---: |
-| Runtime line coverage (`cargo llvm-cov --workspace --all-features --exclude hugegraph-ffi --exclude xtask`) | `80.33%` (`6172 / 7683` lines; CI gate `--fail-under-lines 80`) |
+| Runtime line coverage (`cargo llvm-cov --workspace --all-features --exclude hugegraph-ffi --exclude xtask`) | `81.05%` (`6227 / 7683` lines; CI gate `--fail-under-lines 80`) |
 | Wire protocol contracts (`tests/contracts/{v1.5,v1.7,v1.8}`) | `15` differential fixtures verified |
-| Formal proof harnesses (`crates/verify/src/proofs.rs`) | `5` `#[cfg(kani)]` harnesses covering all `unsafe` paths |
+| Formal proof harnesses (`crates/verify/`) | `10` `#[cfg(kani)]` harnesses (`6` in `proofs.rs` + `4` `bolero::check!` in `formal_verification.rs`) + `loom` + `miri` |
 | Runnable examples (`crates/hugegraph/examples/`) | `quickstart_client`, `loader_pipeline`, `groovy_to_rhai` |
 | Cross-compilation & dependency policy | `riscv64gc-unknown-linux-gnu` + `cargo-deny` (`config/deny.toml`) |

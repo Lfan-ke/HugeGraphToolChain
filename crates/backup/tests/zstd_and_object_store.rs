@@ -217,4 +217,9 @@ async fn legacy_java_writer_and_incremental_chain_roundtrip() {
         .await
         .unwrap();
     assert!(!raw.is_empty());
+
+    let missing = hugegraph_common::RelPath::parse("does_not_exist.bin").unwrap();
+    assert!(!s1.exists(&missing).await.unwrap());
+    assert!(s1.read_part(&missing).await.is_err());
+    assert!(s1.open_reader(&missing).await.is_err());
 }

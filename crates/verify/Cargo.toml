@@ -52,5 +52,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+bolero.workspace = true
+loom.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

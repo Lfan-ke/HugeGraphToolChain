@@ -155,5 +155,18 @@ fn cancelled_error_is_not_retryable_and_zstd_roundtrips() {
     hugegraph_common::write_atomic(&nested, b"hello-atomic-2").unwrap();
     let fp = hugegraph_common::fingerprint_file(&nested).unwrap();
     assert_eq!(fp, hugegraph_common::blake3_hex(b"hello-atomic-2"));
+    assert!(hugegraph_common::fingerprint_file(fp_dir.join("missing.txt")).is_err());
+
+    let sec = hugegraph_common::SecretString::new("top-secret");
+    assert_eq!(sec.expose(), "top-secret");
+    assert_eq!(format!("{sec}"), "[REDACTED]");
+    assert_eq!(format!("{sec:?}"), "SecretString([REDACTED])");
+    let _ = hugegraph_common::CompressionCodec::None
+        .compress(b"abc")
+        .unwrap();
+    let _ = hugegraph_common::CompressionCodec::None
+        .decompress(b"abc")
+        .unwrap();
+
     let _ = std::fs::remove_dir_all(&fp_dir);
 }

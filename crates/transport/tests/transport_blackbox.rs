@@ -142,4 +142,25 @@ async fn basic_and_token_auth_retries_503_and_notifies_observer() {
     assert_eq!(err.server_code, Some(400));
 
     let _tok = TokenAuth::new(SecretString::new("abc"));
+
+    let req = HttpRequest::new(Method::POST, "/graphs")
+        .with_query("k", "v")
+        .with_header("x-test", "1")
+        .with_json_bytes(serde_json::to_vec(&json!({"ok": true})).unwrap());
+    assert_eq!(req.query.len(), 1);
+    assert_eq!(req.headers.len(), 2);
+    assert!(req.body.is_some());
+
+    for (status, expected) in [
+        (StatusCode::UNAUTHORIZED, ErrorKind::Auth),
+        (StatusCode::FORBIDDEN, ErrorKind::Auth),
+        (StatusCode::NOT_FOUND, ErrorKind::NotFound),
+        (StatusCode::CONFLICT, ErrorKind::Conflict),
+        (StatusCode::TOO_MANY_REQUESTS, ErrorKind::RateLimited),
+        (StatusCode::INTERNAL_SERVER_ERROR, ErrorKind::Server),
+    ] {
+        let e =
+            decode_json_checked::<serde_json::Value>(status, br#"{"message":"err"}"#).unwrap_err();
+        assert_eq!(e.kind, expected);
+    }
 }

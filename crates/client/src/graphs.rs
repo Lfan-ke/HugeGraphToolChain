@@ -116,7 +116,7 @@ impl<'a> GraphsHandle<'a> {
 
     pub async fn set_mode(&self, mode: GraphMode) -> Result<GraphMode> {
         let path = format!("{}/mode", self.client.inner.resolver.graph_prefix());
-        let bytes = serde_json::to_vec(&ModeEnvelope { mode }).unwrap_or_default();
+        let bytes = serde_json::to_vec(&mode).unwrap_or_default();
         let req = hugegraph_transport::HttpRequest::new(Method::PUT, path).with_json_bytes(bytes);
         let resp = self.client.inner.transport.send_boxed(req).await?;
         let env: ModeEnvelope = hugegraph_transport::decode_json_checked(resp.status, &resp.body)?;

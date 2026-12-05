@@ -119,7 +119,7 @@ impl RouteResolver {
             EndpointKind::Gremlin => {
                 let p = ENDPOINT_PATHS.get("gremlin").copied().unwrap_or("/gremlin");
                 match self.profile {
-                    RouteProfile::Legacy => p.to_owned(),
+                    RouteProfile::Legacy | RouteProfile::GraphSpace => p.to_owned(),
                     _ => format!("{}{p}", self.graph_prefix()),
                 }
             }

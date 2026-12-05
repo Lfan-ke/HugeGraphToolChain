@@ -22,7 +22,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use hugegraph_client::Client;
 use hugegraph_common::{Error, ErrorKind, Result};
-use hugegraph_model::{GraphMode, NewEdge, NewVertex, VertexId};
+use hugegraph_model::{DataType, GraphMode, NewEdge, NewVertex, VertexId};
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -172,6 +172,14 @@ impl LoaderBuilder {
             None => None,
         };
 
+        let schema_types: BTreeMap<String, DataType> = self
+            .client
+            .schema()
+            .list_property_keys()
+            .await
+            .map(|pks| pks.into_iter().map(|pk| (pk.name, pk.data_type)).collect())
+            .unwrap_or_default();
+
         let mut report = LoadReport::default();
 
         // Phase 1: vertices barrier before edges.
@@ -243,7 +251,7 @@ impl LoaderBuilder {
                     }
                     last_offset = row.byte_offset;
                     last_line = row.line_number;
-                    let vertex = map_vertex(&row, &vm);
+                    let vertex = map_vertex(&row, &vm, &schema_types);
                     if tx.send((row, vertex)).await.is_err() {
                         break;
                     }
@@ -318,7 +326,7 @@ impl LoaderBuilder {
                     for tf in &self.transforms {
                         tf.apply(&mut row)?;
                     }
-                    let edge = map_edge(&row, &em);
+                    let edge = map_edge(&row, &em, &schema_types);
                     batch.push((row, edge));
                     if batch.len() >= self.config.batch_size {
                         let chunk = std::mem::take(&mut batch);
@@ -467,10 +475,38 @@ fn commit_edge_batch_with_bisection<'a>(
     })
 }
 
-fn map_vertex(row: &RecordRow, vm: &VertexMapping) -> NewVertex {
+fn coerce_property_value(raw: &str, data_type: Option<DataType>) -> JsonValue {
+    let trimmed = raw.trim();
+    match data_type {
+        Some(DataType::Boolean) => trimmed
+            .parse::<bool>()
+            .map_or_else(|_| JsonValue::String(raw.to_owned()), JsonValue::Bool),
+        Some(DataType::Byte | DataType::Int | DataType::Long) => {
+            trimmed.parse::<i64>().map_or_else(
+                |_| JsonValue::String(raw.to_owned()),
+                |n| JsonValue::Number(n.into()),
+            )
+        }
+        Some(DataType::Float | DataType::Double) => trimmed
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| JsonValue::String(raw.to_owned()), JsonValue::Number),
+        _ => JsonValue::String(raw.to_owned()),
+    }
+}
+
+fn map_vertex(
+    row: &RecordRow,
+    vm: &VertexMapping,
+    schema_types: &BTreeMap<String, DataType>,
+) -> NewVertex {
     let mut properties = BTreeMap::new();
     for (src_col, raw_val) in &row.fields {
-        if vm.ignored.contains(src_col) || vm.null_values.contains(raw_val) {
+        let is_unmapped_id = vm.id_field.as_deref() == Some(src_col.as_str())
+            && !vm.field_mapping.contains_key(src_col)
+            && !schema_types.contains_key(src_col);
+        if is_unmapped_id || vm.ignored.contains(src_col) || vm.null_values.contains(raw_val) {
             continue;
         }
         let target_key = vm
@@ -484,7 +520,8 @@ fn map_vertex(row: &RecordRow, vm: &VertexMapping) -> NewVertex {
             .and_then(|m| m.get(raw_val))
             .cloned()
             .unwrap_or_else(|| raw_val.clone());
-        properties.insert(target_key, JsonValue::String(mapped_val));
+        let dt = schema_types.get(&target_key).copied();
+        properties.insert(target_key, coerce_property_value(&mapped_val, dt));
     }
     let id = vm
         .id_field
@@ -498,7 +535,11 @@ fn map_vertex(row: &RecordRow, vm: &VertexMapping) -> NewVertex {
     }
 }
 
-fn map_edge(row: &RecordRow, em: &EdgeMapping) -> NewEdge {
+fn map_edge(
+    row: &RecordRow,
+    em: &EdgeMapping,
+    schema_types: &BTreeMap<String, DataType>,
+) -> NewEdge {
     let mut properties = BTreeMap::new();
     for (src_col, raw_val) in &row.fields {
         if em.ignored.contains(src_col)
@@ -513,7 +554,8 @@ fn map_edge(row: &RecordRow, em: &EdgeMapping) -> NewEdge {
             .get(src_col)
             .cloned()
             .unwrap_or_else(|| src_col.clone());
-        properties.insert(target_key, JsonValue::String(raw_val.clone()));
+        let dt = schema_types.get(&target_key).copied();
+        properties.insert(target_key, coerce_property_value(raw_val, dt));
     }
     let out_v = row
         .fields

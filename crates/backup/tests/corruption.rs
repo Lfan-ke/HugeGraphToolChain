@@ -162,7 +162,7 @@ async fn legacy_java_writer_roundtrips_with_reader() {
     writer.commit().await.unwrap();
 
     assert!(!dir.path().join("manifest.json").exists());
-    assert!(dir.path().join("vertices0").exists());
+    assert!(dir.path().join("vertices0.zip").exists());
 
     let reader = ArchiveReader::open(store).await.unwrap();
     assert_eq!(reader.mode(), ArchiveFormatMode::LegacyJava);

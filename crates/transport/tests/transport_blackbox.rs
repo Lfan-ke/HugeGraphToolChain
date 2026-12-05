@@ -71,10 +71,7 @@ fn route_resolver_covers_all_profiles() {
         gs.resolve(EndpointKind::Vertices, ""),
         "/graphspaces/PROD/graphs/hg/graph/vertices"
     );
-    assert_eq!(
-        gs.resolve(EndpointKind::Gremlin, ""),
-        "/graphspaces/PROD/graphs/hg/gremlin"
-    );
+    assert_eq!(gs.resolve(EndpointKind::Gremlin, ""), "/gremlin");
     assert_eq!(
         gs.resolve(EndpointKind::Auth, "login"),
         "/graphspaces/PROD/auth/login"

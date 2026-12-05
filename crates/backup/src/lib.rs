@@ -19,6 +19,7 @@ pub mod archive;
 pub mod formatter;
 pub mod manifest;
 pub mod store;
+mod zip_shard;
 
 pub use archive::{ArchiveFormatMode, ArchiveReader, ArchiveWriter, resolve_snapshot_chain};
 pub use formatter::{DumpFormatter, JsonFormatter, JsonlFormatter, KgDumpFormatter};

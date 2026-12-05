@@ -38,7 +38,7 @@ async fn stub_maps_rest_error_and_gremlin_exception() {
         .await;
 
     Mock::given(method("POST"))
-        .and(path("/graphspaces/DEFAULT/graphs/hugegraph/gremlin"))
+        .and(path("/gremlin"))
         .respond_with(ResponseTemplate::new(500).set_body_json(json!({
             "exception": "groovy.lang.MissingMethodException",
             "message": "No signature of method: noSuchStep()"

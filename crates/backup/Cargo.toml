@@ -30,6 +30,7 @@ homepage.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
 hugegraph-common.workspace = true
 hugegraph-model.workspace = true
 serde.workspace = true

@@ -433,11 +433,28 @@ impl GremlinTransport for Client {
                 gremlin::encode_value(&v, gremlin::GraphSonFormat::Untyped),
             );
         }
+        let mut aliases = request.aliases;
+        if aliases.is_empty() && self.inner.resolver.profile != RouteProfile::Legacy {
+            let qualified = match self.inner.resolver.profile {
+                RouteProfile::GraphSpace => {
+                    let space = self
+                        .inner
+                        .resolver
+                        .graphspace
+                        .as_deref()
+                        .unwrap_or("DEFAULT");
+                    format!("{space}-{}", self.inner.resolver.graph)
+                }
+                _ => self.inner.resolver.graph.clone(),
+            };
+            aliases.insert("graph".to_owned(), qualified.clone());
+            aliases.insert("g".to_owned(), format!("__g_{qualified}"));
+        }
         let payload = serde_json::json!({
             "gremlin": request.gremlin,
             "bindings": bindings,
             "language": request.language,
-            "aliases": request.aliases,
+            "aliases": aliases,
         });
         let resp: serde_json::Value = self
             .send_json(Method::POST, EndpointKind::Gremlin, "", &[], &payload)

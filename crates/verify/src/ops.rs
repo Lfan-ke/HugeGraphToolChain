@@ -240,6 +240,12 @@ async fn import_file(request: &Value) -> Result<Value> {
         })
         .run(CancellationToken::new())
         .await?;
+    if report.failures > 0 {
+        return Err(Error::new(
+            ErrorKind::Validation,
+            format!("{} records failed to load", report.failures),
+        ));
+    }
     Ok(json!({
         "vertices_loaded": report.vertices_loaded,
         "edges_loaded": report.edges_loaded,

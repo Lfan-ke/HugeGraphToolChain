@@ -119,10 +119,11 @@ hg --graph interop_src import "${data}/vertices.csv" --label person --id-field p
 hg --graph interop_src import "${data}/edges.csv" --edges --label knows \
     --source-field frm --target-field to >/dev/null
 snapshot interop_src "${out}/src.json"
+grep -q '"id"' "${out}/src.json"
 
 echo "== java backup -> rust restore"
 mkdir -p "${out}/java-archive"
-java_tool --graph interop_src backup -t all -d "${out}/java-archive" >/dev/null
+java_tool --graph interop_src backup -d "${out}/java-archive" >/dev/null
 reset_graph interop_rust_from_java
 hg --graph interop_rust_from_java restore -d "${out}/java-archive" >/dev/null
 snapshot interop_rust_from_java "${out}/rust-from-java.json"
@@ -133,7 +134,7 @@ mkdir -p "${out}/rust-archive"
 hg --graph interop_src backup -d "${out}/rust-archive" --layout java >/dev/null
 reset_graph interop_java_from_rust
 hg --graph interop_java_from_rust graph mode-set RESTORING >/dev/null
-java_tool --graph interop_java_from_rust restore -t all -d "${out}/rust-archive" >/dev/null
+java_tool --graph interop_java_from_rust restore -d "${out}/rust-archive" -t vertex,edge >/dev/null
 hg --graph interop_java_from_rust graph mode-set NONE >/dev/null
 snapshot interop_java_from_rust "${out}/java-from-rust.json"
 diff -u "${out}/src.json" "${out}/java-from-rust.json"

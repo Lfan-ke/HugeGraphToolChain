@@ -139,9 +139,16 @@ impl ArchiveWriter {
                     .await
             }
             ArchiveFormatMode::LegacyJava => {
-                let path = format!("vertices{shard_index}");
-                self.write_legacy_shard(ShardKind::Vertices, &path, "vertices", vertices)
-                    .await
+                let entry_name = format!("vertices{shard_index}");
+                let path = format!("{entry_name}.zip");
+                self.write_legacy_shard(
+                    ShardKind::Vertices,
+                    &entry_name,
+                    &path,
+                    "vertices",
+                    vertices,
+                )
+                .await
             }
         }
     }
@@ -157,8 +164,9 @@ impl ArchiveWriter {
                     .await
             }
             ArchiveFormatMode::LegacyJava => {
-                let path = format!("edges{shard_index}");
-                self.write_legacy_shard(ShardKind::Edges, &path, "edges", edges)
+                let entry_name = format!("edges{shard_index}");
+                let path = format!("{entry_name}.zip");
+                self.write_legacy_shard(ShardKind::Edges, &entry_name, &path, "edges", edges)
                     .await
             }
         }
@@ -167,13 +175,15 @@ impl ArchiveWriter {
     async fn write_legacy_shard<T: Serialize>(
         &mut self,
         kind: ShardKind,
+        entry_name: &str,
         path: &str,
         envelope_key: &str,
         items: &[T],
     ) -> Result<()> {
-        let raw = serde_json::to_vec(&json!({ envelope_key: items }))
+        let mut raw = serde_json::to_vec(&json!({ envelope_key: items }))
             .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()).with_source(e))?;
-        let encoded = hugegraph_common::CompressionCodec::Gzip.compress(&raw)?;
+        raw.push(b'\n');
+        let encoded = crate::zip_shard::write_entry(entry_name, &raw)?;
         let digest = blake3_hex(&encoded);
         let rel = RelPath::parse(path)?;
         self.store.write_part(&rel, &encoded).await?;
@@ -429,55 +439,62 @@ impl ArchiveReader {
                 "index_labels",
             ]
             .contains(&name)
+                || name.contains("_shards")
                 || !file_prefixes.iter().any(|pfx| name.starts_with(pfx))
             {
                 continue;
             }
             let raw_bytes = self.store.read_part(&rel).await?;
-            let bytes = if raw_bytes.starts_with(&[0x1f, 0x8b]) {
-                hugegraph_common::CompressionCodec::Gzip
-                    .decompress(&raw_bytes)
-                    .map_err(|e| {
-                        Error::new(ErrorKind::Codec, e.message.clone()).with_file(rel.as_str())
-                    })?
+            let payloads: Vec<Vec<u8>> = if raw_bytes.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
+                crate::zip_shard::read_entries(&raw_bytes)?
+                    .into_iter()
+                    .map(|(_, data)| data)
+                    .collect()
+            } else if raw_bytes.starts_with(&[0x1f, 0x8b]) {
+                vec![
+                    hugegraph_common::CompressionCodec::Gzip
+                        .decompress(&raw_bytes)
+                        .map_err(|e| {
+                            Error::new(ErrorKind::Codec, e.message.clone()).with_file(rel.as_str())
+                        })?,
+                ]
             } else {
-                raw_bytes
+                vec![raw_bytes]
             };
-            let trimmed = String::from_utf8_lossy(&bytes);
-            let s = trimmed.trim();
-            if s.is_empty() {
-                continue;
-            }
-            if s.starts_with('[') {
-                let items: Vec<T> = serde_json::from_str(s).map_err(|e| {
-                    Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
-                })?;
-                out.extend(items);
-            } else if s.starts_with('{') {
-                let val: serde_json::Value = serde_json::from_str(s).map_err(|e| {
-                    Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
-                })?;
-                if let Some(arr) = val.get(envelope_key) {
-                    let items: Vec<T> = serde_json::from_value(arr.clone()).map_err(|e| {
+            for bytes in payloads {
+                let trimmed = String::from_utf8_lossy(&bytes);
+                let s = trimmed.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if s.starts_with('[') {
+                    let items: Vec<T> = serde_json::from_str(s).map_err(|e| {
                         Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
                     })?;
                     out.extend(items);
                 } else {
-                    let item: T = serde_json::from_value(val).map_err(|e| {
-                        Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
-                    })?;
-                    out.push(item);
-                }
-            } else {
-                for line in s.lines() {
-                    let line = line.trim();
-                    if line.is_empty() {
-                        continue;
+                    for line in s.lines() {
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let val: serde_json::Value = serde_json::from_str(line).map_err(|e| {
+                            Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
+                        })?;
+                        if let Some(arr) = val.get(envelope_key) {
+                            let items: Vec<T> =
+                                serde_json::from_value(arr.clone()).map_err(|e| {
+                                    Error::new(ErrorKind::Codec, e.to_string())
+                                        .with_file(rel.as_str())
+                                })?;
+                            out.extend(items);
+                        } else {
+                            let item: T = serde_json::from_value(val).map_err(|e| {
+                                Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
+                            })?;
+                            out.push(item);
+                        }
                     }
-                    let item: T = serde_json::from_str(line).map_err(|e| {
-                        Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
-                    })?;
-                    out.push(item);
                 }
             }
         }

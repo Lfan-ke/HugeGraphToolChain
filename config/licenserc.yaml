@@ -28,6 +28,7 @@ header:
     - '**/*.md'
     - '**/*.json'
     - '**/*.txt'
+    - 'docs/**'
     - 'LICENSE'
     - 'NOTICE'
     - '.gitignore'

@@ -71,7 +71,7 @@ jobs:
       # API reference is built here and shipped next to the handbook.
       - name: Build API reference
         run: |
-          cargo doc --locked --no-deps --workspace --all-features
+          cargo doc --no-deps --workspace --all-features
           rm -rf docs/static/api
           mkdir -p docs/static/api
           cp -r target/doc/. docs/static/api/

@@ -80,6 +80,19 @@ jobs:
       - run: cargo build -p hugegraph --features cli --bin hugegraph
       - run: bash dev/release/verify_rc.sh --local
 
+  miri:
+    name: miri (ffi safety)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: miri
+      - run: cargo +nightly miri test -p hugegraph-ffi --test capi_contract
+
   riscv64:
     name: riscv64 cross-check and qemu
     runs-on: ubuntu-26.04
@@ -117,6 +130,20 @@ jobs:
           command: check
           arguments: --config config/deny.toml
 
+  units:
+    name: differential (unit)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - run: bash tests/difftest/units.sh
+
   live:
     name: live server
     runs-on: ubuntu-26.04
@@ -139,3 +166,306 @@ jobs:
         env:
           HUGEGRAPH_LIVE_URL: http://127.0.0.1:8080
           HUGEGRAPH_REQUIRE_LIVE: "1"
+      - run: bash tests/difftest/ci-guard.sh cargo test -p hugegraph-client --test upstream_port -- --test-threads=1
+        env:
+          HUGEGRAPH_URL: http://127.0.0.1:8080
+      - run: bash tests/difftest/ci-guard.sh cargo test -p hugegraph --features cli --test cli_commands -- --test-threads=1
+        env:
+          HUGEGRAPH_URL: http://127.0.0.1:8080
+
+  difftest:
+    name: differential (loader)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - uses: actions/cache@v4
+        id: toolchain
+        with:
+          path: apache-hugegraph-toolchain-incubating-1.7.0
+          key: hugegraph-toolchain-1.7.0
+      - if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          url=https://archive.apache.org/dist/hugegraph/1.7.0
+          curl -sSL --retry 5 "$url/apache-hugegraph-toolchain-incubating-1.7.0.tar.gz" | tar xz
+      - run: cargo build -p hugegraph --features cli
+      - run: bash tests/difftest/run.sh
+          --rust target/debug/hugegraph
+          --java-loader apache-hugegraph-toolchain-incubating-1.7.0/apache-hugegraph-loader-incubating-1.7.0
+          --url http://127.0.0.1:8080
+          --rows 2000
+
+  substitution:
+    name: substitution (${{ matrix.row }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        row:
+          - java_java
+          - rust_transport
+          - rust_client
+          - rust_loader
+          - rust_cli
+          - java_loader
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - uses: actions/cache@v4
+        id: toolchain
+        with:
+          path: apache-hugegraph-toolchain-incubating-1.7.0
+          key: hugegraph-toolchain-1.7.0
+      - if: matrix.row == 'java_loader' && steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          url=https://archive.apache.org/dist/hugegraph/1.7.0
+          curl -sSL --retry 5 "$url/apache-hugegraph-toolchain-incubating-1.7.0.tar.gz" | tar xz
+      - run: cargo build -p hugegraph --features cli
+      - run: bash tests/difftest/matrix.sh
+          --row ${{ matrix.row }}
+          --rust target/debug/hugegraph
+          --java-loader apache-hugegraph-toolchain-incubating-1.7.0/apache-hugegraph-loader-incubating-1.7.0
+          --url http://127.0.0.1:8080
+          --rows 2000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-${{ matrix.row }}
+          path: difftest-out/${{ matrix.row }}.json
+
+  substitution-report:
+    name: substitution (compare)
+    needs: substitution
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: snapshot-*
+          merge-multiple: true
+          path: difftest-out
+      - run: bash tests/difftest/compare.sh difftest-out java_java
+
+  interop:
+    name: archive interop
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - uses: actions/cache@v4
+        id: toolchain
+        with:
+          path: apache-hugegraph-toolchain-incubating-1.7.0
+          key: hugegraph-toolchain-1.7.0
+      - if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          url=https://archive.apache.org/dist/hugegraph/1.7.0
+          curl -sSL --retry 5 "$url/apache-hugegraph-toolchain-incubating-1.7.0.tar.gz" | tar xz
+      - run: cargo build -p hugegraph --features cli
+      - run: bash tests/difftest/interop.sh
+          --rust target/debug/hugegraph
+          --java-tools apache-hugegraph-toolchain-incubating-1.7.0/apache-hugegraph-tools-incubating-1.7.0
+          --url http://127.0.0.1:8080
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov clean --workspace
+      - run: cargo llvm-cov --no-report --workspace --exclude hugegraph-ffi
+      - run: bash tests/difftest/ci-guard.sh cargo llvm-cov --no-report -p hugegraph --features cli --test cli_commands -- --test-threads=1
+        env:
+          HUGEGRAPH_URL: http://127.0.0.1:8080
+      - run: cargo llvm-cov report --summary-only --fail-under-lines 65
+
+  upstream:
+    name: upstream suite (whole)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      hugegraph:
+        image: hugegraph/hugegraph:1.7.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/apis || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - run: command -v mvn >/dev/null || (sudo apt-get update && sudo apt-get install -y maven)
+      - run: git clone --depth 1 --branch release-1.7.0 https://github.com/apache/hugegraph-toolchain.git upstream
+      - run: |
+          set -o pipefail
+          bash tests/difftest/upstream.sh \
+            --source upstream \
+            --maven "$(command -v mvn)" \
+            --java-home "$JAVA_HOME" \
+            --fork-per-class \
+            --allow-failing '*HugeClientHttpsTest,org.apache.hugegraph.api.auth.*,*AuthManagerTest,*CypherApiTest,*BatchUpdateElementApiTest,*VertexApiTest,*SameNeighborsBatchApiTest' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  upstream-tls:
+    name: upstream suite (tls group)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - run: command -v mvn >/dev/null || (sudo apt-get update && sudo apt-get install -y maven)
+      - run: |
+          docker create --name hg-src hugegraph/hugegraph:1.7.0
+          docker cp hg-src:/hugegraph-server server
+          docker rm hg-src
+      - run: git clone --depth 1 --branch release-1.7.0 https://github.com/apache/hugegraph-toolchain.git upstream
+      - name: fetch published keystore
+        run: |
+          base=https://raw.githubusercontent.com/apache/incubator-hugegraph-doc/binary/dist
+          curl -sSL --retry 5 -o /tmp/hugegraph-server.keystore "$base/server/hugegraph-server.keystore"
+      - run: |
+          bash tests/difftest/tls-server.sh \
+            --distro server \
+            --workdir /tmp/server-http \
+            --port 8080 --scheme http --gremlin-port 8183 \
+            --java-home "$JAVA_HOME" \
+            start
+      - run: |
+          bash tests/difftest/tls-server.sh \
+            --distro server \
+            --workdir /tmp/server-tls \
+            --keystore /tmp/hugegraph-server.keystore \
+            --java-home "$JAVA_HOME" \
+            start
+      - run: |
+          set -o pipefail
+          bash tests/difftest/upstream.sh \
+            --source upstream \
+            --maven "$(command -v mvn)" \
+            --java-home "$JAVA_HOME" \
+            --url https://127.0.0.1:8443 \
+            --only HugeClientHttpsTest \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: |
+          bash tests/difftest/tls-server.sh --workdir /tmp/server-tls --java-home "$JAVA_HOME" stop
+          bash tests/difftest/tls-server.sh --workdir /tmp/server-http --java-home "$JAVA_HOME" stop
+
+  upstream-auth:
+    name: upstream suite (auth group)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+      - run: command -v mvn >/dev/null || (sudo apt-get update && sudo apt-get install -y maven)
+      - run: |
+          docker create --name hg-src hugegraph/hugegraph:1.7.0
+          docker cp hg-src:/hugegraph-server server
+          docker rm hg-src
+      - run: git clone --depth 1 --branch release-1.7.0 https://github.com/apache/hugegraph-toolchain.git upstream
+      - run: |
+          bash tests/difftest/tls-server.sh \
+            --distro server \
+            --workdir /tmp/server-auth \
+            --port 8080 --scheme http --gremlin-port 8183 --authenticator \
+            --java-home "$JAVA_HOME" \
+            start
+      - run: |
+          set -o pipefail
+          bash tests/difftest/upstream.sh \
+            --source upstream \
+            --maven "$(command -v mvn)" \
+            --java-home "$JAVA_HOME" \
+            --url http://127.0.0.1:8080 \
+            --group auth \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: bash tests/difftest/tls-server.sh --workdir /tmp/server-auth --java-home "$JAVA_HOME" stop
+
+  package:
+    name: package (${{ matrix.crate }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [gremlin, difft]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --no-verify -p ${{ matrix.crate }}

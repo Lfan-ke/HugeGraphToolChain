@@ -39,6 +39,7 @@ pub fn run() -> Result<(), String> {
     verify_root_toml(&root)?;
     verify_crate_dag(&root)?;
     verify_zero_unsafe(&root)?;
+    verify_safety_comments(&root)?;
     verify_git_hygiene(&root)?;
     println!("verify-deps: all checks passed");
     Ok(())
@@ -168,6 +169,19 @@ fn verify_crate_dag(root: &Path) -> Result<(), String> {
                 &[][..],
             ),
         ),
+        (
+            "hugegraph-ffi",
+            (
+                &[
+                    "hugegraph-common",
+                    "hugegraph-model",
+                    "hugegraph-transport",
+                    "hugegraph-client",
+                    "hugegraph-loader",
+                ][..],
+                &["hugegraph-backup", "hugegraph-tools", "hugegraph"][..],
+            ),
+        ),
     ]);
 
     let crates_dir = root.join("crates");
@@ -230,6 +244,54 @@ fn verify_zero_unsafe(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     scan_dir_for_unsafe(&crates_dir, &crates_dir)
+}
+
+fn verify_safety_comments(root: &Path) -> Result<(), String> {
+    let verify_src = root.join("crates/verify/src");
+    if !verify_src.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&verify_src)
+        .map_err(|e| format!("failed to read {}: {e}", verify_src.display()))?
+    {
+        let entry = entry.map_err(|e| format!("dir entry error: {e}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let lines: Vec<&str> = raw.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") || trimmed.starts_with("#[unsafe") {
+                continue;
+            }
+            let has_unsafe_block = trimmed.starts_with("unsafe {")
+                || trimmed.contains(" unsafe {")
+                || trimmed.starts_with("unsafe{");
+            if has_unsafe_block {
+                let prev = idx
+                    .checked_sub(1)
+                    .and_then(|i| lines.get(i))
+                    .map(|l| l.trim())
+                    .unwrap_or("");
+                let prev2 = idx
+                    .checked_sub(2)
+                    .and_then(|i| lines.get(i))
+                    .map(|l| l.trim())
+                    .unwrap_or("");
+                if !prev.starts_with("// SAFETY:") && !prev2.starts_with("// SAFETY:") {
+                    return Err(format!(
+                        "unsafe block missing preceding `// SAFETY:` comment at {}:{}",
+                        path.display(),
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn scan_dir_for_unsafe(crates_root: &Path, dir: &Path) -> Result<(), String> {

@@ -29,6 +29,8 @@ header:
     - '**/*.md'
     - '**/*.json'
     - '**/*.txt'
+    - '**/*.in'
+    - 'crates/common/tests/data/**'
     - 'docs/**'
     - 'LICENSE'
     - 'NOTICE'

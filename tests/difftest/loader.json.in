@@ -1,0 +1,34 @@
+{
+  "vertices": [
+    {
+      "label": "person",
+      "input": {
+        "type": "file",
+        "path": "@VERTICES@",
+        "format": "CSV",
+        "header": ["pid", "name", "age"]
+      },
+      "id": "pid",
+      "field_mapping": {
+        "name": "name",
+        "age": "age"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "label": "knows",
+      "source": ["frm"],
+      "target": ["to"],
+      "input": {
+        "type": "file",
+        "path": "@EDGES@",
+        "format": "CSV",
+        "header": ["frm", "to", "weight"]
+      },
+      "field_mapping": {
+        "weight": "weight"
+      }
+    }
+  ]
+}

@@ -12,3 +12,9 @@ CLAUDE.md
 AGENTS.md
 GEMINI.md
 DESIGN.md
+difftest-data/
+difftest-out/
+tests/difftest/bridge/lib/
+tests/difftest/bridge/classes/
+tests/difftest/units/classes/
+tests/difftest/units/from-*.txt

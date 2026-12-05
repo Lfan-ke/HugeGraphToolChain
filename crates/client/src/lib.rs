@@ -42,7 +42,7 @@ use serde::de::DeserializeOwned;
 pub use admin::{
     AuthHandle, KvStoreHandle, MetricsHandle, SpacesHandle, VariablesHandle, WhiteIpHandle,
 };
-pub use graph::{EdgeQuery, GraphHandle, VertexQuery};
+pub use graph::{EdgeQuery, GraphHandle, PropertyAction, VertexQuery};
 pub use graphs::{GraphModeGuard, GraphsHandle};
 pub use gremlin;
 pub use query::{CypherHandle, GremlinHandle};

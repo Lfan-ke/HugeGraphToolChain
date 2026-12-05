@@ -176,6 +176,30 @@ impl<'a> TraverserHandle<'a> {
             .await
     }
 
+    pub async fn kout_get(
+        &self,
+        source: &hugegraph_model::VertexId,
+        direction: &str,
+        label: &str,
+        max_depth: usize,
+        nearest: bool,
+    ) -> Result<JsonValue> {
+        let src = match source {
+            hugegraph_model::VertexId::Int64(n) => n.to_string(),
+            hugegraph_model::VertexId::String(s) => format!("\"{s}\""),
+        };
+        let query = [
+            ("source", src),
+            ("direction", direction.to_owned()),
+            ("label", label.to_owned()),
+            ("max_depth", max_depth.to_string()),
+            ("nearest", nearest.to_string()),
+        ];
+        self.client
+            .get_json(EndpointKind::Traversers, "kout", &query)
+            .await
+    }
+
     pub async fn kneighbor(&self, req: &KneighborRequest) -> Result<JsonValue> {
         self.client
             .send_json(

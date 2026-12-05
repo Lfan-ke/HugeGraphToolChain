@@ -20,12 +20,18 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use hugegraph_backup::{
-    AuthRestoreConflictStrategy, BackupCompression, JsonFormatter, JsonlFormatter, KgDumpFormatter,
+    ArchiveFormatMode, AuthRestoreConflictStrategy, BackupCompression, JsonFormatter,
+    JsonlFormatter, KgDumpFormatter,
 };
 use hugegraph_client::{AuthConfig, Client};
-use hugegraph_common::{Error, ErrorKind, Result, SecretString};
-use hugegraph_loader::{LoadMapping, LoaderBuilder, LoaderConfig};
-use hugegraph_model::{GraphMode, GraphSpaceCreateRequest};
+use hugegraph_common::{Error, ErrorKind, Result, SecretString, parse_properties_file};
+use hugegraph_loader::{
+    EdgeMapping, FileFormat, LoadMapping, LoaderBuilder, LoaderConfig, SourceSpec, VertexMapping,
+};
+use hugegraph_model::{
+    AggregateType, Cardinality, DataType, EdgeLabel, Frequency, GraphMode, GraphSpaceCreateRequest,
+    IdStrategySpec, PropertyKey, VertexLabel, WriteType,
+};
 use hugegraph_tools::{
     BackupOps, BackupRequest, DoctorOps, ExitCode, GraphOps, OutputFormat, QueryOps,
     RestoreRequest, SchemaOps, SpaceOps, TaskOps, format_output, map_error_to_exit_code,
@@ -61,6 +67,21 @@ impl From<CompressionArg> for BackupCompression {
         match value {
             CompressionArg::None => Self::None,
             CompressionArg::Gzip => Self::Gzip,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BackupLayoutArg {
+    Native,
+    Java,
+}
+
+impl From<BackupLayoutArg> for ArchiveFormatMode {
+    fn from(value: BackupLayoutArg) -> Self {
+        match value {
+            BackupLayoutArg::Native => Self::NativeV1,
+            BackupLayoutArg::Java => Self::LegacyJava,
         }
     }
 }
@@ -167,6 +188,8 @@ pub enum RootCommand {
         compression: CompressionArg,
         #[arg(long, default_value_t = 10000)]
         shard_size: usize,
+        #[arg(long, value_enum, default_value_t = BackupLayoutArg::Native)]
+        layout: BackupLayoutArg,
     },
     Restore {
         #[arg(short, long)]
@@ -209,6 +232,25 @@ pub enum RootCommand {
         checkpoint: Option<PathBuf>,
         #[arg(long)]
         failure_file: Option<PathBuf>,
+    },
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        edges: bool,
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        id_field: Option<String>,
+        #[arg(long)]
+        source_field: Option<String>,
+        #[arg(long)]
+        source_label: Option<String>,
+        #[arg(long)]
+        target_field: Option<String>,
+        #[arg(long)]
+        target_label: Option<String>,
+        #[arg(long, default_value_t = 500)]
+        batch_size: usize,
     },
     // Java hugegraph-tools compatibility aliases.
     #[command(name = "graph-list", hide = true)]
@@ -271,19 +313,66 @@ pub enum RootCommand {
 #[derive(Debug, Subcommand)]
 pub enum GraphSubcmd {
     List,
-    Get { name: String },
-    Create { name: String },
-    Clone { name: String, clone_from: String },
-    Clear { name: String, confirm: String },
-    Drop { name: String, confirm: String },
+    Get {
+        name: String,
+    },
+    Create {
+        name: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    Clone {
+        name: String,
+        clone_from: String,
+    },
+    Clear {
+        name: String,
+        #[arg(default_value = "I'm sure to delete all data")]
+        confirm: String,
+    },
+    Drop {
+        name: String,
+        #[arg(default_value = "I'm sure to drop the graph")]
+        confirm: String,
+    },
     ModeGet,
-    ModeSet { mode: String },
+    ModeSet {
+        mode: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum SchemaSubcmd {
     Show,
-    ApplyGroovy { file: PathBuf },
+    ApplyGroovy {
+        file: PathBuf,
+    },
+    PropertyKey {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "TEXT")]
+        data_type: String,
+    },
+    VertexLabel {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "AUTOMATIC")]
+        id_strategy: String,
+        #[arg(long, value_delimiter = ',')]
+        properties: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        primary_keys: Vec<String>,
+    },
+    EdgeLabel {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long, value_delimiter = ',')]
+        properties: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -374,7 +463,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
             run_graph(&client, GraphSubcmd::Get { name }, fmt).await?
         }
         RootCommand::GraphCreate { name } => {
-            run_graph(&client, GraphSubcmd::Create { name }, fmt).await?
+            run_graph(&client, GraphSubcmd::Create { name, config: None }, fmt).await?
         }
         RootCommand::GraphClone { name, clone_from } => {
             run_graph(&client, GraphSubcmd::Clone { name, clone_from }, fmt).await?
@@ -405,6 +494,76 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     }),
                     fmt,
                 )?
+            }
+            SchemaSubcmd::PropertyKey { name, data_type } => {
+                let dt: DataType = serde_json::from_value(json!(data_type.to_ascii_uppercase()))
+                    .map_err(|e| {
+                        Error::new(ErrorKind::Validation, format!("invalid data_type: {e}"))
+                    })?;
+                let pk = PropertyKey {
+                    name,
+                    data_type: dt,
+                    cardinality: Cardinality::Single,
+                    aggregate_type: AggregateType::None,
+                    write_type: WriteType::Oltp,
+                    user_data: Default::default(),
+                };
+                let created = client.schema().create_property_key(&pk).await?;
+                format_output(&created, fmt)?
+            }
+            SchemaSubcmd::VertexLabel {
+                name,
+                id_strategy,
+                properties,
+                primary_keys,
+            } => {
+                let strategy = match id_strategy.to_ascii_uppercase().as_str() {
+                    "AUTOMATIC" => IdStrategySpec::Automatic,
+                    "PRIMARY_KEY" => IdStrategySpec::PrimaryKey { primary_keys },
+                    "CUSTOMIZE_STRING" => IdStrategySpec::CustomizeString,
+                    "CUSTOMIZE_NUMBER" => IdStrategySpec::CustomizeNumber,
+                    "CUSTOMIZE_UUID" => IdStrategySpec::CustomizeUuid,
+                    other => {
+                        return Err(Error::new(
+                            ErrorKind::Validation,
+                            format!("unknown id_strategy '{other}'"),
+                        ));
+                    }
+                };
+                let vl = VertexLabel {
+                    name,
+                    id_strategy: strategy,
+                    properties,
+                    nullable_keys: Vec::new(),
+                    ttl: 0,
+                    ttl_start_time: None,
+                    enable_label_index: true,
+                    user_data: Default::default(),
+                };
+                let created = client.schema().create_vertex_label(&vl).await?;
+                format_output(&created, fmt)?
+            }
+            SchemaSubcmd::EdgeLabel {
+                name,
+                source,
+                target,
+                properties,
+            } => {
+                let el = EdgeLabel {
+                    name,
+                    source_label: source,
+                    target_label: target,
+                    frequency: Frequency::Single,
+                    properties,
+                    sort_keys: Vec::new(),
+                    nullable_keys: Vec::new(),
+                    ttl: 0,
+                    ttl_start_time: None,
+                    enable_label_index: true,
+                    user_data: Default::default(),
+                };
+                let created = client.schema().create_edge_label(&el).await?;
+                format_output(&created, fmt)?
             }
         },
         RootCommand::Task { cmd } => run_task(&client, cmd, fmt).await?,
@@ -471,6 +630,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
             snapshot_id,
             compression,
             shard_size,
+            layout,
         } => {
             let summary = BackupOps { client: &client }
                 .backup(&BackupRequest {
@@ -481,6 +641,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     include_schema: true,
                     include_vertices: true,
                     include_edges: true,
+                    layout: layout.into(),
                 })
                 .await?;
             format_output(&summary, fmt)?
@@ -568,6 +729,71 @@ async fn run_inner(cli: Cli) -> Result<()> {
                 fmt,
             )?
         }
+        RootCommand::Import {
+            file,
+            edges,
+            label,
+            id_field,
+            source_field,
+            source_label,
+            target_field,
+            target_label,
+            batch_size,
+        } => {
+            let src = SourceSpec {
+                id: "cli".to_owned(),
+                kind: "file".to_owned(),
+                path: file.display().to_string(),
+                format: FileFormat::Csv,
+                header: Vec::new(),
+                skipped_regex: None,
+            };
+            let mut mapping = LoadMapping {
+                sources: vec![src],
+                ..LoadMapping::default()
+            };
+            if edges {
+                let s_field = source_field.ok_or_else(|| {
+                    Error::new(ErrorKind::Validation, "--source-field required for edges")
+                })?;
+                let t_field = target_field.ok_or_else(|| {
+                    Error::new(ErrorKind::Validation, "--target-field required for edges")
+                })?;
+                let s_label = source_label.unwrap_or_else(|| "person".to_owned());
+                let t_label = target_label.unwrap_or_else(|| s_label.clone());
+                mapping.edges.push(EdgeMapping {
+                    source: "cli".to_owned(),
+                    label,
+                    source_label: s_label,
+                    target_label: t_label,
+                    source_field: s_field,
+                    target_field: t_field,
+                    ..EdgeMapping::default()
+                });
+            } else {
+                mapping.vertices.push(VertexMapping {
+                    source: "cli".to_owned(),
+                    label,
+                    id_field,
+                    ..VertexMapping::default()
+                });
+            }
+            let report = LoaderBuilder::new(client, mapping)
+                .with_config(LoaderConfig {
+                    batch_size: batch_size.max(1),
+                    ..LoaderConfig::default()
+                })
+                .run(CancellationToken::new())
+                .await?;
+            format_output(
+                &json!({
+                    "vertices_loaded": report.vertices_loaded,
+                    "edges_loaded": report.edges_loaded,
+                    "failures": report.failures,
+                }),
+                fmt,
+            )?
+        }
     };
     println!("{out}");
     Ok(())
@@ -578,7 +804,15 @@ async fn run_graph(client: &Client, cmd: GraphSubcmd, fmt: OutputFormat) -> Resu
     match cmd {
         GraphSubcmd::List => format_output(&ops.list().await?, fmt),
         GraphSubcmd::Get { name } => format_output(&ops.get(&name).await?, fmt),
-        GraphSubcmd::Create { name } => format_output(&ops.create(&name, &json!({})).await?, fmt),
+        GraphSubcmd::Create { name, config } => {
+            let body = if let Some(path) = config {
+                let props = parse_properties_file(&path)?;
+                json!(props)
+            } else {
+                json!({})
+            };
+            format_output(&ops.create(&name, &body).await?, fmt)
+        }
         GraphSubcmd::Clone { name, clone_from } => {
             format_output(&ops.clone_graph(&name, &clone_from).await?, fmt)
         }

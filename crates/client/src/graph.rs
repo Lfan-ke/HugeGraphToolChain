@@ -65,6 +65,19 @@ struct EdgesPageRaw {
     page: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyAction {
+    Append,
+    Eliminate,
+}
+
+fn format_vertex_id_segment(id: &VertexId) -> String {
+    match id {
+        VertexId::Int64(n) => n.to_string(),
+        VertexId::String(s) => format!("\"{s}\""),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct GraphHandle<'a> {
     pub(crate) client: &'a Client,
@@ -95,12 +108,39 @@ impl<'a> GraphHandle<'a> {
             .await
     }
 
+    pub async fn update_vertex_properties(
+        &self,
+        id: &VertexId,
+        label: &str,
+        properties: BTreeMap<String, JsonValue>,
+        action: PropertyAction,
+    ) -> Result<Vertex> {
+        let action_str = match action {
+            PropertyAction::Append => "append",
+            PropertyAction::Eliminate => "eliminate",
+        };
+        let body = serde_json::json!({
+            "id": id,
+            "label": label,
+            "properties": properties,
+        });
+        self.client
+            .send_json(
+                Method::PUT,
+                EndpointKind::Vertices,
+                &format_vertex_id_segment(id),
+                &[("action", action_str.to_owned())],
+                &body,
+            )
+            .await
+    }
+
     pub async fn get_vertex(&self, id: &VertexId) -> Result<Option<Vertex>> {
         let path = self
             .client
             .inner
             .resolver
-            .resolve(EndpointKind::Vertices, &format!("\"{id}\""));
+            .resolve(EndpointKind::Vertices, &format_vertex_id_segment(id));
         let resp = self
             .client
             .inner
@@ -118,7 +158,7 @@ impl<'a> GraphHandle<'a> {
             .send_empty(
                 Method::DELETE,
                 EndpointKind::Vertices,
-                &format!("\"{id}\""),
+                &format_vertex_id_segment(id),
                 &[],
             )
             .await
@@ -225,7 +265,7 @@ impl<'a> GraphHandle<'a> {
     pub async fn list_edges(&self, query: &EdgeQuery) -> Result<Page<Edge>> {
         let mut params = Vec::new();
         if let Some(vid) = &query.vertex_id {
-            params.push(("vertex_id", format!("\"{vid}\"")));
+            params.push(("vertex_id", format_vertex_id_segment(vid)));
         }
         if let Some(dir) = query.direction {
             let s = match dir {

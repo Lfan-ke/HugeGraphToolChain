@@ -1,0 +1,52 @@
+# Apache HugeGraph Rust Toolchain
+
+> Single-binary CLI (`hugegraph`) and 12-crate pure-Rust workspace (`edition = "2024"`, `rust-version = "1.100"`) for Apache HugeGraph 1.5 / 1.7 / 1.8+.
+
+## CLI Entrypoint
+
+```sh
+hugegraph --url http://127.0.0.1:8080 --graphspace DEFAULT --graph hugegraph <subcommand>
+```
+
+Key subcommands:
+- `version`, `doctor` (health check & optional `--unlock-loading`)
+- `schema {show, diff, apply, export, property-key, vertex-label, edge-label, index-label}`
+- `graph {list, get, create, clone, clear, drop, mode}`
+- `query {gremlin, cypher}`
+- `traverser {shortest-path, kout, kneighbor, ...}`
+- `task {list, get, wait, cancel, delete, clear}`
+- `backup`, `restore` (local / object-store, gzip / zstd, blake3 manifest, legacy Java zip interop)
+- `load` (mapping file, checkpointing, failure bisection, `--retry-failures`), `import` (single-file CSV/JSON/Parquet)
+- `migrate groovy` (convert Groovy schema/load scripts to declarative TOML + Rhai)
+- `space {list, get, create, delete}`
+
+Machine-readable flags: `--output json | ndjson | table`, `--ca-cert <PEM>`, `--token` / `--username` / `--password`.
+Exit codes: `0` ok, `2` usage/validation, `3` auth, `4` network, `5` server, `6` partial failure, `130` interrupted (Ctrl-C).
+
+## Workspace Crates
+
+- `hugegraph`: Facade crate (`prelude`, `blocking`, `cli` binary)
+- `hugegraph-common`: Errors (`ErrorKind`), secrets (`SecretString`), retry policy, atomic fs, `RelPath`, gzip/zstd codecs
+- `hugegraph-model`: Schema, graph elements, traverser DTOs, Groovy parser & schema diff
+- `hugegraph-transport`: `RouteProfile` (`Legacy`, `GraphSpace`, `Modern`), single-flight JWT/Basic auth, TLS + custom CA
+- `gremlin`: TinkerPop 3.8 typestate traversal DSL, GraphSON v2/v3/untyped codecs
+- `hugegraph-client`: Async `Client` handles (`schema`, `graph`, `gremlin`, `cypher`, `traverser`, `tasks`, `auth`, `spaces`, `variables`)
+- `hugegraph-backup`: Streaming backup/restore (`ArchiveStore`, `LocalArchiveStore`, `ObjectStoreArchive`, `blake3` manifest, Java zip interop)
+- `hugegraph-loader`: Bounded-memory `LineFramer`, CSV/JSON/NDJSON/Parquet/Postgres/MySQL/Kafka/ObjectStore/WebHDFS, `RhaiTransform`, checkpoints
+- `hugegraph-tools`: Operational workflows (`SchemaOps`, `GraphOps`, `TaskOps`, `BackupOps`, `DoctorOps`), output formatters
+- `hugegraph-macros`: `#[derive(GraphVertex, GraphEdge)]`
+- `difft`: Differential wire & JSON structural comparison harness
+- `hugegraph-ffi`: Isolated C-ABI / JNI bridge (`unsafe` isolated here and verified with Miri + Kani)
+
+## Documentation
+
+- Quickstart: `/docs/quickstart/`
+- Architecture: `/docs/architecture/`
+- Client SDK: `/docs/client/`
+- Loader: `/docs/loader/`
+- Tools & Backup: `/docs/tools/`
+- Groovy Migration: `/docs/migration/`
+- Java-to-Rust Guide: `/docs/java-to-rust-guide/`
+- Differential Testing: `/docs/difftest/`
+- Performance: `/docs/performance/`
+- Status: `/docs/status/`

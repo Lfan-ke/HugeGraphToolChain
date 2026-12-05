@@ -6,55 +6,57 @@ weight: 1
 
 ## Requirements
 
-- Rust 1.100 or newer. The repository pins the toolchain in
-  `rust-toolchain.toml`, so `rustup` selects it automatically.
-- A running HugeGraph server, version 1.8 or newer.
+- Rust 1.100 or newer (pinned in `rust-toolchain.toml`).
+- A running Apache HugeGraph server (1.5, 1.7, or 1.8+).
 
-## Build
+## Build & Test
 
 ```bash
 git clone https://github.com/Lfan-ke/HugeGraphToolChain.git
 cd HugeGraphToolChain
-cargo build --workspace
+cargo build --workspace --all-features
 cargo test --workspace --all-features
 ```
 
 ## Install the CLI
 
 ```bash
-cargo install --path hugegraph --features cli
+cargo install --path crates/hugegraph --features full
 ```
 
-The result is one binary named `hugegraph`.
+This builds a single `hugegraph` binary with all optional connectors (`parquet`, `jdbc-postgres`, `jdbc-mysql`, `kafka`, `object-store`, `script`, `zstd`).
 
-## First query
+## First Query
 
 ```bash
-hugegraph --url http://localhost:8080 --graph hugegraph version
-hugegraph --url http://localhost:8080 --graph hugegraph gremlin 'g.V().limit(5)'
+hugegraph --url http://127.0.0.1:8080 --graph hugegraph version
+hugegraph --url http://127.0.0.1:8080 --graphspace DEFAULT --graph hugegraph query gremlin 'g.V().limit(5)'
 ```
 
-`--url` accepts both `http://localhost:8080` and
-`http://localhost:8080/apis`; the `/apis` prefix is added once.
-
-Authentication uses either basic credentials or a bearer token:
+Authentication uses basic credentials or a bearer token, with optional custom TLS CA certificate:
 
 ```bash
-hugegraph --url http://localhost:8080 --username admin --password secret \
-  --graph hugegraph gremlin 'g.V().count()'
+hugegraph --url https://127.0.0.1:8443 --ca-cert ca.pem \
+  --username admin --password secret \
+  --graph hugegraph query gremlin 'g.V().count()'
 ```
 
 ## From Rust
 
 ```rust
-use hugegraph::client::HugeClient;
+use hugegraph::prelude::*;
 
-# async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let client = HugeClient::builder("http://localhost:8080", "hugegraph").build()?;
-let result = client.gremlin().query("g.V().limit(5)").await?;
-for item in result.iter() {
-    println!("{}", serde_json::to_string(item)?);
+async fn run() -> Result<()> {
+    let client = Client::builder("http://127.0.0.1:8080")
+        .graphspace("DEFAULT")
+        .graph("hugegraph")
+        .build()?;
+    let version = client.version().await?;
+    println!("server version: {:?}", version.versions);
+    Ok(())
 }
-# Ok(())
-# }
+
+fn main() {
+    let _ = run;
+}
 ```

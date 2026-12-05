@@ -6,88 +6,47 @@ weight: 8
 
 ## Scope
 
-The port covers the Java toolchain's client SDK, its loader and its command
-line tool. Hubble, the Spark connector and the four deployment commands are
-not part of it; the reference implementation stays in
-`apache/hugegraph-toolchain`.
+The Rust toolchain covers Apache HugeGraph Client, Loader, and Tools, targeting HugeGraph 1.5 (`Legacy`), 1.7 (`GraphSpace`), and 1.8 (`Modern`) REST APIs. Hubble, Spark Connector, and cluster deployment scripts (`deploy`, `start-all`, `stop-all`, `clear`) remain outside this toolchain's scope.
 
-## Packages
+## Package Mapping
 
-| Java | Rust | Notes |
-|------|------|-------|
-| `org.apache.hugegraph.client` | `hg-client` | one crate for the driver package |
-| `org.apache.hugegraph.structure` | `hg-struct` | domain and wire types are the same types |
-| `org.apache.hugegraph.rest` (in `hugegraph-common`) | `hg-transport` | HTTP, auth, retries, error envelope |
-| `org.apache.hugegraph.loader` | `hg-loader` | file, HDFS, JDBC and Kafka sources |
-| `org.apache.hugegraph.tools` | `hg-tools` | subcommands, one binary |
-| `hugegraph-client` Gremlin/GraphSON part | `gremlin` | standalone, no `hg-*` dependency |
-| — | `difft` | new: record-and-replay comparison |
+| Java Package | Rust Crate | Notes |
+| :--- | :--- | :--- |
+| `org.apache.hugegraph.rest` | `hugegraph-transport` | HTTP transport, `RouteProfile`, single-flight JWT/Basic auth, TLS + `--ca-cert` |
+| `org.apache.hugegraph.structure` | `hugegraph-model` | Domain & wire DTOs, Groovy schema AST parser (`schema::groovy`) |
+| `org.apache.hugegraph.driver` | `hugegraph-client` | Async handles (`schema`, `graph`, `gremlin`, `cypher`, `traverser`, `tasks`, `auth`, `spaces`, `variables`) |
+| `org.apache.hugegraph.loader` | `hugegraph-loader` | `LineFramer`, CSV/JSON/NDJSON/Parquet/Postgres/MySQL/Kafka/ObjectStore/WebHDFS, Rhai |
+| `org.apache.hugegraph.tools` | `hugegraph-tools` + `hugegraph-backup` | Operational workflows, gzip/zstd/zip archives, BLAKE3 manifests |
+| Gremlin & GraphSON | `gremlin` | TinkerPop 3.8 typestate DSL, GraphSON v2/v3/untyped codecs |
+| — | `hugegraph` | Facade crate (`prelude`, `blocking`, `cli` single binary) |
+| — | `difft` | Wire assertions, JSON structural diff, parity matrix |
+| — | `hugegraph-ffi` | Isolated C-ABI / JNI bridge (`unsafe` confined here, Miri + Kani verified) |
 
-The Java `structure` package has no separate DTO layer, and the port keeps that
-decision: `hg-struct` types are serialized directly, so a field cannot drift
-between "model" and "wire".
+## Groovy Migration Guide
 
-## Managers
+Java schema and loader scripts written in Groovy are migrated without embedding a JVM:
 
-| Java driver | Rust | Status |
-|-------------|------|--------|
-| `SchemaManager` | `client.schema()` | complete |
-| `GraphManager` | `client.graph()` | complete |
-| `GremlinManager` | `client.gremlin()` | complete, including async jobs |
-| `CypherManager` | `client.cypher()` | complete |
-| `VariablesManager` | `client.variables()` | complete |
-| `TaskManager` | `client.tasks()` | complete |
-| `AuthManager` | `client.auth()` | complete |
-| `GraphsManager` | `client.graphs()` | complete, including mode and clone |
-| `GraphSpaceManager` | `client.graph_spaces()` | complete |
-| `TraverserManager` | `client.traversers()` | `kneighbor`, `kout`, `shortest_path`, plus `run` for any other |
-| `MetricsManager` | `client.metrics()` | system, backend, statistics |
-| `VersionManager` | `client.versions()` | complete |
-| `PDManager`, `HStoreManager`, `VermeerManager` | — | deferred; they need PD gRPC |
-| `ComputerManager`, `JobManager` (non-Gremlin), `WhiteIpListManager`, `SchemaTemplateManager`, `ServiceManager` | — | deferred |
+1. **Schema Groovy (`schema.propertyKey(...)`, `schema.vertexLabel(...)`, `schema.edgeLabel(...)`, `schema.indexLabel(...)`)**: Parsed statically by `hugegraph_model::schema::groovy` into `SchemaSpec`, previewed with `hugegraph schema diff <input.groovy>`, and applied directly via `hugegraph schema apply-groovy <input.groovy>`.
+2. **Row-level Loader Transforms**: Converted to sandboxed `RhaiTransform` (`--features script`, bounded by `max_operations = 10_000` and `max_call_levels = 16`) or built-in declarative transforms (`TrimTransform`, `NullNormalizeTransform`, `RegexExtractTransform`, `ValueMapTransform`).
 
-## Commands
+```sh
+hugegraph schema diff legacy_schema.groovy
+hugegraph schema apply-groovy legacy_schema.groovy
+```
 
-Every Java business subcommand has an equivalent except the deployment group:
+## CLI & Java Alias Mapping
 
-| Java | Rust | Status |
-|------|------|--------|
-| `graph-create`, `graph-clone`, `graph-list`, `graph-get`, `graph-clear`, `graph-drop`, `graph-mode-set`, `graph-mode-get` | `graph create`, `clone`, `list`, `get`, `clear`, `drop`, `mode-set`, `mode-get` | ported |
-| `task-list`, `task-get`, `task-delete`, `task-cancel`, `task-clear` | `task list`, `get`, `delete`, `cancel`, `clear` | ported |
-| `gremlin-execute` | `gremlin` | ported |
-| `gremlin-schedule` | `gremlin-schedule` | ported |
-| `backup`, `restore`, `dump`, `migrate`, `schedule-backup` | same names | ported |
-| `auth-backup`, `auth-restore` | same names | ported |
-| `deploy`, `start-all`, `stop-all`, `clear` | — | out of scope: they manage an installation |
+The `hugegraph` binary supports both modern subcommands and legacy Java tool flags:
 
-Two commands are additions rather than ports: `version` and `schema`. The Java
-tool has no schema helpers because schema creation normally happens through the
-client; a CLI wrapper is convenient when scripting a first load.
+| Java Command | Rust Subcommand | Notes |
+| :--- | :--- | :--- |
+| `graph-list`, `graph-get`, `graph-create`, `graph-clear`, `graph-drop` | `graph list`, `get`, `create`, `clear`, `drop` | Positional confirmation phrase for destructive ops |
+| `graph-mode-set`, `graph-mode-get` | `graph mode-get`, `graph mode-set <MODE>` | Reads or sets `NONE` / `RESTORING` / `MERGING` |
+| `task-list`, `task-get`, `task-wait`, `task-cancel`, `task-delete` | `task list`, `get`, `wait`, `cancel`, `delete` | Async task polling respects Ctrl-C |
+| `gremlin-execute`, `gremlin-schedule` | `gremlin exec`, `gremlin schedule` | Parameterized bindings |
+| `backup`, `restore` | `backup`, `restore` | `--compression gzip\|zstd`, `--types`, `--incremental`, `--retention`, `--clean`, `--retry` |
+| `hugegraph-loader.sh -f ...` | `hugegraph load -f ...` / `hugegraph import ...` | Checkpoints, poison-row bisection, `--retry-failures` |
 
-## Behavioural differences
+## Error Model & Exit Codes
 
-- **Gremlin responses are plain JSON.** HugeGraph does not emit typed GraphSON
-  (`@type`), so `gremlin::wire` classifies items by `type` and `labels`, the
-  same way `ResultSet.parseResultClass` does.
-- **Backup archives.** The default layout is `manifest.json` plus
-  `vertices.jsonl.gz`; `--layout java` writes the zipped shards the Java tool
-  produces, and `restore` reads both layouts, including plain, gzip and zipped
-  shards, so each tool restores the other's archive.
-- **Loader inputs.** The Java loader's `graph` source reads through PD, which
-  is deferred; the Flink CDC and Spark loaders are not ported.
-- **Edge endpoints.** Rust `import --edges` takes vertex *ids*, as the batch
-  endpoint does. The Java loader also accepts the primary-key fields of the
-  endpoint vertices: with `--check-vertex` it looks the vertices up instead of
-  deriving ids, which costs one request per distinct key. That lookup is not
-  ported, so an edge file that references business keys has to be rewritten to
-  ids; deriving the id locally is not an option either, because the encoding
-  differs per type (a numeric key `5` becomes `3:15` on a label with id 3).
-- **Scheduling.** `schedule-backup` takes an interval in seconds rather than a
-  cron expression.
-
-## Error model
-
-Java throws a hierarchy of runtime exceptions. The port has one `Error` enum
-with `is_retryable()` and a stable `kind()`, plus dedicated `Unauthorized`,
-`NotFound` and `Timeout` variants so callers can branch without string
-matching.
+Instead of Java's unchecked exception hierarchy, all crates return `hugegraph_common::Result<T>` with typed `ErrorKind` variants (`Validation`, `Config`, `Io`, `Codec`, `Transport`, `Auth`, `NotFound`, `Conflict`, `RateLimited`, `Timeout`, `Server`, `Unsupported`, `Cancelled`) and deterministic CLI exit codes (`0`, `2`, `3`, `4`, `5`, `6`, `130`).

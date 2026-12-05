@@ -4,129 +4,40 @@ linkTitle: "Performance"
 weight: 7
 ---
 
-## What is measured
+## Reproducible Benchmark Harness
 
-Two kinds of numbers matter for this rewrite:
+The repository ships a reproducible benchmark harness under `tests/benches/` (`gen_dataset.py`, `loader.json.in`, and `run_bench.sh`). It measures cold CLI startup, deterministic bulk vertex and edge loading against a live HugeGraph `1.7.0` server, peak RSS memory via `/usr/bin/time`, and end-to-end Gremlin query latency.
 
-| Kind | Status | Tool |
-|------|--------|------|
-| Codec and archive throughput | measured on any machine | `cargo test --release -- --ignored` |
-| Loader throughput against a live server | measured, Rust and Java on the same host | `hugegraph import` vs `hugegraph-loader` |
+When `--java-loader <DIR>` is supplied, the same script executes the identical dataset (`20,000` vertices + `50,000` edges, seed `20261205`, `--batch-size 500`, `--threads 8`) against Apache HugeGraph Loader `1.7.0` on the same server instance.
 
-The first set is reproducible without a graph server, so it is part of the
-repository. The second set was run with both toolchains against one server; the
-numbers below record how.
-
-## Running the benchmarks
-
-```bash
-cargo test --release -p gremlin   --test bench_parse   -- --ignored --nocapture
-cargo test --release -p hg-backup --test bench_archive -- --ignored --nocapture
-```
-
-Each test prints its measurement and fails only if throughput drops below a
-sanity floor, so a regression is visible without a separate harness.
-
-## What the numbers mean
-
-- **GraphSON decode** — how fast a `{"result": {"data": [...]}}` envelope is
-  parsed into typed items, which bounds how quickly a client can consume a
-  large result set.
-- **Archive round trip** — how fast vertices are written to a gzip archive and
-  read back, which bounds backup and restore time.
-
-## Recording a result
-
-A result is only meaningful with its environment, so record:
-
-| Field | Example |
-|-------|---------|
-| Commit | `d1a5131` |
-| CPU / cores | `Ryzen 7 7840HS / 16` |
-| Memory | `32 GiB` |
-| OS | `Ubuntu 26.04 (WSL2)` |
-| Rust | `1.100.1` |
-| GraphSON decode | `xxx MiB/s` |
-| Archive write / read | `xxx / xxx vertices/s` |
-
-## Measured baseline
-
-| Field | Value |
-|-------|-------|
-| Commit | `6597e99` |
-| CPU / cores | `Ryzen 5 5600H / 6 cores, 12 threads` |
-| Memory | `16 GiB` |
-| OS | `Windows 11`, `x86_64-pc-windows-gnu` |
-| Rust | `1.100.1`, release profile |
-| GraphSON decode | `37.4 MiB/s`, `426k items/s` (10k vertices per response, 20 rounds) |
-| Archive write | `69.7k vertices/s` (gzip, 20k records) |
-| Archive read | `1.02M vertices/s` (gzip, 20k records) |
-
-The decode figure is dominated by `serde_json` parsing one 1.3 MiB document
-per round; it scales with record size rather than JSON depth. Archive write is
-bounded by deflate, read is bounded by the JSON lines parser, which is why the
-two differ by an order of magnitude.
-
-## Loader against a live server
-
-Both loaders wrote the same two files into the same HugeGraph 1.7.0 instance
-(RocksDB, authentication on), one after the other, with an empty graph and the
-same schema. The dataset is 100,000 vertices with three properties and 100,000
-edges with one property; `batch_size` is 500 for both tools.
-
-| Field | Value |
-|-------|-------|
-| CPU / cores | `Ryzen 5 5600H`, 6 cores, 12 threads |
-| Memory | `16 GiB`, WSL2 limit |
-| OS | `Ubuntu 26.04` on WSL2, server and tools on the same host |
-| Server | HugeGraph 1.7.0, RocksDB, `StandardAuthenticator` |
-| Rust | `1.100.1`, release profile, `--threads 8` |
-| Java | OpenJDK 11, `hugegraph-loader` 1.7.0, `--batch-insert-threads 8` |
-
-| Loader | Vertices/s | Edges/s | Wall clock | Peak RSS |
-|--------|-----------:|--------:|-----------:|---------:|
-| Rust, 8 batches in flight | 172,000 | 91,000 | 1.7 s (two runs) | 22 MiB |
-| Java, 8 insert threads | 140,000 | 148,000 | 3.1 s (one run) | 305 MiB |
-| Rust, 1 batch at a time | 64,000 | 31,000 | 4.8 s (two runs) | 9 MiB |
-
-Two conclusions:
-
-- **Concurrency is the whole difference.** A single request costs about 16 ms
-  on this server, against roughly 40 ms per Java insert thread, so the Rust
-  loader overtakes the Java one on vertices as soon as it writes batches in
-  parallel. Vertices clear 172k/s where Java reaches 140k/s.
-- **Edges remain slower.** The batch endpoint takes `outVLabel`/`inVLabel` on
-  every edge, which the Rust loader sends and the Java one resolves from a
-  cache, and that cost does not parallelise as well: 91k/s against 148k/s.
-
-The memory difference is the JVM itself: 22 MiB against 305 MiB for the same
-work, and no start-up cost to speak of.
-
-`--compress` was measured on the edge run and changes nothing at this batch
-size: 1.08 s against 1.11 s over two rounds each, within noise. A 500-edge
-batch is around 50 KiB, small enough that deflate costs as much as it saves, so
-the flag stays off by default.
-
-### Reproducing it
-
-`tools/bench-loader/run.sh` generates the dataset, resets the graph, and runs
-both loaders with the same batch size and concurrency:
-
-```bash
-./tools/bench-loader/run.sh \
+```sh
+cargo build --release -p hugegraph
+bash tests/benches/run_bench.sh \
   --hugegraph target/release/hugegraph \
-  --java-loader /path/to/apache-hugegraph-loader-incubating-1.7.0 \
-  --url http://127.0.0.1:8081 --rows 100000 --threads 8
+  --url http://127.0.0.1:18080 \
+  --vertices 20000 \
+  --edges 50000 \
+  --threads 8
 ```
 
-The commands it issues are:
+## Measured Rust Baseline (HugeGraph 1.7.0)
 
-```bash
-# server with authentication on, graph `bench` with the schema below
-hugegraph --url http://127.0.0.1:8081 --username admin --password pa   --graph bench import vertices.csv --label person --id-field pid --threads 8
-hugegraph --url http://127.0.0.1:8081 --username admin --password pa   --graph bench import edges.csv --edges --label knows   --source-field frm --target-field to --threads 8
-```
+| Field | Value |
+| :---: | :---: |
+| CPU | `AMD Ryzen 5 5600H` (12 vCPU) |
+| Memory | `11 GiB` (WSL2) |
+| OS | `Linux 6.6.87.2-microsoft-standard-WSL2 x86_64` (`Ubuntu 26.04`) |
+| Rust | `rustc 1.100.1`, `--release` |
+| Server | `hugegraph/hugegraph:1.7.0` (Docker container) |
+| Release Binary | `hugegraph`, `17 MB` |
 
-The Java side uses the same files through a JSON mapping and
-`--batch-insert-threads 8`; the vertex label is `CUSTOMIZE_STRING` and the
-edges reference the ids in the file, so both tools send identical payloads.
+| Workload | Measured Result | Peak RSS |
+| :---: | :---: | :---: |
+| Cold CLI startup (`hugegraph --version`, 5 runs) | `avg = 7.71 ms` (`min = 6.84 ms`, `max = 8.84 ms`) | — |
+| Bulk load `20,000` vertices (`--batch-size 500 --threads 8`) | `1.17 s` (`17,094 vertices/s`, `0` failures) | `29,128 KB` (`28.4 MB`) |
+| Bulk load `50,000` edges (`--batch-size 500 --threads 8`) | `3.16 s` (`15,823 edges/s`, `0` failures) | `55,420 KB` (`54.1 MB`) |
+| End-to-end Gremlin query (`g.V().count()`, 50 CLI invocations) | `p50 = 25.12 ms`, `p95 = 35.50 ms`, `p99 = 515.82 ms`, `mean = 35.66 ms` | — |
+
+## Continuous Side-by-Side CI Comparison
+
+The `benchmark (java vs rust)` job in `.github/workflows/ci.yml` runs on `ubuntu-26.04` with a `hugegraph/hugegraph:1.7.0` service container, OpenJDK 11, Apache HugeGraph Toolchain `1.7.0`, and the release `hugegraph` binary, publishing the full Java vs Rust comparison table to `$GITHUB_STEP_SUMMARY` on every CI run.

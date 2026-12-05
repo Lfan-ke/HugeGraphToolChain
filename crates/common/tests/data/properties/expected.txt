@@ -1,0 +1,46 @@
+== backslash.properties
+backslash	\\
+kept	after
+== basic.properties
+colon	value2
+empty	
+key	value
+key.with.dots	4
+space	value3
+== continuation.properties
+multi	onetwothree
+== continued-key.properties
+keycontinued	yes
+== crlf.properties
+crlf1	1
+crlf2	2
+== duplicates.properties
+dup	third
+== empty-key.properties
+	empty-key
+onlykey	
+== eof-backslash.properties
+last	value
+== escaped-space.properties
+lead	  value
+mid	a b
+tab	\tstart
+== escapes.properties
+escape=key	a\tb\nc\nd
+nullish	\u0000end
+unicode	\u4e2d\u6587
+== leading-space-comment.properties
+real	1
+== separators.properties
+a	b:c
+k	v=w
+m	spaced 
+n	/tcolon-tab/n
+== surrogates.properties
+at-end	tailA
+emoji	\ud83d\ude00
+upper	\u4e2d\u6587
+== whitespace.properties
+leading	trimmed
+tabbed	x
+trail	value   

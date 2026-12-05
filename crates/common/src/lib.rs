@@ -28,7 +28,7 @@ pub use clock::{Clock, FakeClock, SystemClock};
 pub use compression::CompressionCodec;
 pub use error::{Error, ErrorKind, Result};
 pub use fs_atomic::{blake3_hex, fingerprint_file, write_atomic};
-pub use properties::parse_properties;
+pub use properties::{parse_properties, parse_properties_file};
 pub use rel_path::RelPath;
 pub use retry::RetryPolicy;
 pub use secret::SecretString;

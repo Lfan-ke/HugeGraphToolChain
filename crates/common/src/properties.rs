@@ -8,125 +8,205 @@
 //
 //   http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing,
-// software distributed under the License is distributed on an
-// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-// KIND, either express or implied.  See the License for the
-// specific language governing permissions and limitations
-// under the License.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::error::{Error, ErrorKind, Result};
 
 pub fn parse_properties(input: &str) -> Result<BTreeMap<String, String>> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut map = BTreeMap::new();
-    let mut logical_line = String::new();
-
-    for raw_line in input.lines() {
-        let trimmed_start = raw_line.trim_start();
-        if logical_line.is_empty()
-            && (trimmed_start.is_empty()
-                || trimmed_start.starts_with('#')
-                || trimmed_start.starts_with('!'))
-        {
-            continue;
+    for (line_no, line) in logical_lines(input) {
+        if let Some((key, value)) = split_line(&line, line_no)? {
+            map.insert(key, value);
         }
-        let line_content = if logical_line.is_empty() {
-            trimmed_start
-        } else {
-            raw_line.trim_start()
-        };
-        if let Some(without_slash) = strip_trailing_continuation(line_content) {
-            logical_line.push_str(without_slash);
-            continue;
-        }
-        logical_line.push_str(line_content);
-        insert_entry(&logical_line, &mut map)?;
-        logical_line.clear();
     }
-
-    if !logical_line.is_empty() {
-        insert_entry(&logical_line, &mut map)?;
-    }
-
     Ok(map)
 }
 
-fn strip_trailing_continuation(s: &str) -> Option<&str> {
-    let trailing_slashes = s.bytes().rev().take_while(|&b| b == b'\\').count();
-    if trailing_slashes % 2 == 1 {
-        Some(&s[..s.len() - 1])
-    } else {
-        None
-    }
+pub fn parse_properties_file(path: &Path) -> Result<BTreeMap<String, String>> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        Error::new(
+            ErrorKind::Io,
+            format!("cannot read {}: {e}", path.display()),
+        )
+        .with_file(path.display().to_string())
+        .with_source(e)
+    })?;
+    parse_properties(&raw)
 }
 
-fn insert_entry(line: &str, map: &mut BTreeMap<String, String>) -> Result<()> {
-    let mut sep_idx = None;
+fn logical_lines(input: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut start = 1;
+
+    for (index, raw) in input.split('\n').enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if current.is_empty() {
+            start = index + 1;
+            current.push_str(line);
+        } else {
+            let trimmed = line.trim_start_matches([' ', '\t', '\u{0c}']);
+            current.push_str(trimmed);
+        }
+
+        let trailing = current.chars().rev().take_while(|&c| c == '\\').count();
+        if trailing % 2 == 1 {
+            current.pop();
+            continue;
+        }
+        out.push((start, std::mem::take(&mut current)));
+    }
+    if !current.is_empty() {
+        out.push((start, current));
+    }
+    out
+}
+
+fn split_line(line: &str, line_no: usize) -> Result<Option<(String, String)>> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut idx = 0;
+
+    while idx < chars.len() && is_blank(chars[idx]) {
+        idx += 1;
+    }
+    if idx == chars.len() || chars[idx] == '#' || chars[idx] == '!' {
+        return Ok(None);
+    }
+
+    let mut key = String::new();
     let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
+    let mut had_separator = false;
+
+    while idx < chars.len() {
+        let ch = chars[idx];
         if escaped {
+            push_escape(&mut key, ch, &chars, &mut idx, line_no)?;
             escaped = false;
             continue;
         }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '=' || ch == ':' {
-            sep_idx = Some(idx);
-            break;
+        match ch {
+            '\\' => {
+                escaped = true;
+                idx += 1;
+            }
+            '=' | ':' => {
+                idx += 1;
+                had_separator = true;
+                break;
+            }
+            c if is_blank(c) => {
+                idx += 1;
+                had_separator = true;
+                break;
+            }
+            _ => {
+                key.push(ch);
+                idx += 1;
+            }
         }
     }
 
-    let (raw_key, raw_val) = match sep_idx {
-        Some(idx) => (&line[..idx], &line[idx + 1..]),
-        None => (line, ""),
-    };
-    let key = unescape_prop(raw_key.trim())?;
-    let val = unescape_prop(raw_val.trim_start())?;
-    if !key.is_empty() {
-        map.insert(key, val);
+    if had_separator {
+        while idx < chars.len() && is_blank(chars[idx]) {
+            idx += 1;
+        }
+        if idx < chars.len() && (chars[idx] == '=' || chars[idx] == ':') {
+            idx += 1;
+            while idx < chars.len() && is_blank(chars[idx]) {
+                idx += 1;
+            }
+        }
     }
+
+    let mut value = String::new();
+    while idx < chars.len() {
+        if chars[idx] == '\\' {
+            idx += 1;
+            if idx < chars.len() {
+                push_escape(&mut value, chars[idx], &chars, &mut idx, line_no)?;
+            }
+            continue;
+        }
+        value.push(chars[idx]);
+        idx += 1;
+    }
+
+    Ok(Some((key, value)))
+}
+
+fn push_escape(
+    out: &mut String,
+    ch: char,
+    chars: &[char],
+    idx: &mut usize,
+    line_no: usize,
+) -> Result<()> {
+    match ch {
+        't' => out.push('\t'),
+        'n' => out.push('\n'),
+        'r' => out.push('\r'),
+        'f' => out.push('\u{0c}'),
+        'u' => {
+            let (code, last) = hex4(chars, *idx, line_no)?;
+            *idx = last;
+            if is_high_surrogate(code)
+                && let Some((low, low_last)) = low_surrogate_after(chars, last, line_no)
+            {
+                let scalar = 0x1_0000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                out.push(char::from_u32(scalar).unwrap_or('\u{fffd}'));
+                *idx = low_last;
+            } else {
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+        }
+        other => out.push(other),
+    }
+    *idx += 1;
     Ok(())
 }
 
-fn unescape_prop(s: &str) -> Result<String> {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('\\') => out.push('\\'),
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                if hex.len() != 4 {
-                    return Err(Error::new(
-                        ErrorKind::Codec,
-                        "invalid unicode escape in properties",
-                    )
-                    .with_value(s));
-                }
-                let code = u32::from_str_radix(&hex, 16).map_err(|_| {
-                    Error::new(ErrorKind::Codec, "invalid hex in unicode escape").with_value(s)
-                })?;
-                let decoded = char::from_u32(code).ok_or_else(|| {
-                    Error::new(ErrorKind::Codec, "invalid unicode scalar").with_value(s)
-                })?;
-                out.push(decoded);
-            }
-            Some(other) => out.push(other),
-            None => {}
-        }
+fn hex4(chars: &[char], u: usize, line_no: usize) -> Result<(u32, usize)> {
+    if u + 4 >= chars.len() {
+        return Err(Error::new(
+            ErrorKind::Codec,
+            format!("line {line_no}: invalid unicode escape in properties"),
+        ));
     }
-    Ok(out)
+    let mut code = 0u32;
+    for offset in 1..=4 {
+        let Some(hex) = chars.get(u + offset).and_then(|c| c.to_digit(16)) else {
+            return Err(Error::new(
+                ErrorKind::Codec,
+                format!("line {line_no}: invalid hex in unicode escape"),
+            ));
+        };
+        code = code * 16 + hex;
+    }
+    Ok((code, u + 4))
+}
+
+fn is_high_surrogate(code: u32) -> bool {
+    (0xd800..=0xdbff).contains(&code)
+}
+
+fn low_surrogate_after(chars: &[char], last: usize, line_no: usize) -> Option<(u32, usize)> {
+    if chars.get(last + 1) != Some(&'\\') || chars.get(last + 2) != Some(&'u') {
+        return None;
+    }
+    let (code, at) = hex4(chars, last + 2, line_no).ok()?;
+    (0xdc00..=0xdfff).contains(&code).then_some((code, at))
+}
+
+fn is_blank(ch: char) -> bool {
+    ch == ' ' || ch == '\t' || ch == '\u{0c}'
 }
 
 #[cfg(test)]

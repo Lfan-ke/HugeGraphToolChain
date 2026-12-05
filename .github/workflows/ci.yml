@@ -101,8 +101,7 @@ jobs:
         run: |
           cargo install --locked kani-verifier
           cargo kani setup
-      - run: cargo kani -p hugegraph-ffi --default-unwind 64
-      - run: cargo kani -p hugegraph-ffi --test formal_verification --default-unwind 64
+      - run: cargo kani -p hugegraph-ffi --tests --default-unwind 64
 
   loader-sources:
     name: loader sources (postgres)

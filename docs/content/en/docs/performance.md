@@ -11,7 +11,7 @@ The repository ships a reproducible benchmark harness under `tests/benches/` (`g
 When `--java-loader <DIR>` is supplied, the same script executes the identical dataset (`20,000` vertices + `50,000` edges, seed `20261205`, `--batch-size 500`, `--threads 8`) against Apache HugeGraph Loader `1.7.0` on the same server instance.
 
 ```sh
-cargo build --release -p hugegraph
+cargo build --release -p hugegraph --features cli --bin hugegraph
 bash tests/benches/run_bench.sh \
   --hugegraph target/release/hugegraph \
   --url http://127.0.0.1:18080 \

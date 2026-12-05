@@ -17,6 +17,6 @@ cargo run -p xtask -- release-check
 
 ## 单二进制与容器交付
 
-- 发布二进制 `hugegraph` 通过 `cargo build --release -p hugegraph` 生成，无 JVM 与外部动态库运行时依赖。
+- 发布二进制 `hugegraph` 通过 `cargo build --release -p hugegraph --features cli --bin hugegraph` 生成，无 JVM 与外部动态库运行时依赖。
 - `deploy/Dockerfile` 提供基于最小镜像的多阶段构建，直接产出可运行 `hugegraph` 容器镜像。
 - `cargo package --no-verify -p gremlin` 与 `cargo package --no-verify -p difft` 在每次 CI 中校验独立库可打包性。

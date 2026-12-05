@@ -11,7 +11,7 @@ weight: 7
 传入 `--java-loader <DIR>` 时，脚本会在同一服务端实例上使用完全一致的数据集（`20,000` 顶点 + `50,000` 边，种子 `20261205`，`--batch-size 500`，`--threads 8`）运行 Apache HugeGraph Loader `1.7.0` 做同场对照。
 
 ```sh
-cargo build --release -p hugegraph
+cargo build --release -p hugegraph --features cli --bin hugegraph
 bash tests/benches/run_bench.sh \
   --hugegraph target/release/hugegraph \
   --url http://127.0.0.1:18080 \

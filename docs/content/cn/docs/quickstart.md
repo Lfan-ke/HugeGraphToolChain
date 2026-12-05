@@ -7,7 +7,7 @@ weight: 1
 ## 构建单一二进制命令行
 
 ```sh
-cargo build --release -p hugegraph
+cargo build --release -p hugegraph --features cli --bin hugegraph
 ```
 
 构建产物为 `target/release/hugegraph`（约 `17 MB`），同时提供命令行入口与门面库 `hugegraph`。也可直接通过 `deploy/Dockerfile` 构建多阶段最小容器镜像。

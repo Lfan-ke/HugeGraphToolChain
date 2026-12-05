@@ -568,7 +568,7 @@ jobs:
               || curl -fsSL "https://archive.apache.org/dist/incubator/hugegraph/1.7.0/apache-hugegraph-toolchain-incubating-1.7.0.tar.gz" -o "$TAR"
           fi
           tar -xzf "$TAR" -C /tmp/hg-java
-      - run: cargo build --release -p hugegraph
+      - run: cargo build --release -p hugegraph --features cli --bin hugegraph
       - run: |
           LOADER_DIR="$(find /tmp/hg-java -maxdepth 3 -type d -name 'apache-hugegraph-loader-*' | head -n 1)"
           set -o pipefail

@@ -130,6 +130,7 @@ pub struct SchemaSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SchemaSpec {
     pub property_keys: Vec<PropertyKey>,
     pub vertex_labels: Vec<VertexLabel>,

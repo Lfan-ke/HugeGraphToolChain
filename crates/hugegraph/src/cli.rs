@@ -26,11 +26,12 @@ use hugegraph_backup::{
 use hugegraph_client::{AuthConfig, Client};
 use hugegraph_common::{Error, ErrorKind, Result, SecretString, parse_properties_file};
 use hugegraph_loader::{
-    EdgeMapping, FileFormat, LoadMapping, LoaderBuilder, LoaderConfig, SourceSpec, VertexMapping,
+    EdgeMapping, FileFormat, LoadMapping, LoadProgressEvent, LoaderBuilder, LoaderConfig,
+    SourceSpec, VertexMapping,
 };
 use hugegraph_model::{
     AggregateType, Cardinality, DataType, EdgeLabel, Frequency, GraphMode, GraphSpaceCreateRequest,
-    IdStrategySpec, PropertyKey, VertexLabel, WriteType,
+    IdStrategySpec, PropertyKey, SchemaSpec, VertexLabel, WriteType,
 };
 use hugegraph_tools::{
     BackupOps, BackupRequest, DoctorOps, ExitCode, GraphOps, OutputFormat, QueryOps,
@@ -273,6 +274,8 @@ pub enum RootCommand {
         failure_file: Option<PathBuf>,
         #[arg(long)]
         retry_failures: Option<PathBuf>,
+        #[arg(long)]
+        json_progress: bool,
     },
     Import {
         file: PathBuf,
@@ -387,8 +390,13 @@ pub enum GraphSubcmd {
 #[derive(Debug, Subcommand)]
 pub enum SchemaSubcmd {
     Show,
+    Apply {
+        file: PathBuf,
+    },
     ApplyGroovy {
         file: PathBuf,
+        #[arg(long)]
+        server_groovy: bool,
     },
     Diff {
         file: PathBuf,
@@ -532,11 +540,12 @@ async fn run_inner(cli: Cli) -> Result<()> {
         }
         RootCommand::Schema { cmd } => match cmd {
             SchemaSubcmd::Show => format_output(&SchemaOps { client: &client }.show().await?, fmt)?,
-            SchemaSubcmd::ApplyGroovy { file } => {
+            SchemaSubcmd::Apply { file } => {
                 let raw = tokio::fs::read_to_string(&file).await.map_err(|e| {
                     Error::new(ErrorKind::Io, e.to_string()).with_file(file.display().to_string())
                 })?;
-                let diff = SchemaOps { client: &client }.apply_groovy(&raw).await?;
+                let spec = load_schema_spec(&file, &raw)?;
+                let diff = SchemaOps { client: &client }.apply(&spec).await?;
                 format_output(
                     &json!({
                         "created_property_keys": diff.create_property_keys.len(),
@@ -547,11 +556,34 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     fmt,
                 )?
             }
+            SchemaSubcmd::ApplyGroovy {
+                file,
+                server_groovy,
+            } => {
+                let raw = tokio::fs::read_to_string(&file).await.map_err(|e| {
+                    Error::new(ErrorKind::Io, e.to_string()).with_file(file.display().to_string())
+                })?;
+                if server_groovy {
+                    let data = QueryOps { client: &client }.gremlin(&raw).await?;
+                    format_output(&json!({ "server_groovy": true, "data": data }), fmt)?
+                } else {
+                    let diff = SchemaOps { client: &client }.apply_groovy(&raw).await?;
+                    format_output(
+                        &json!({
+                            "created_property_keys": diff.create_property_keys.len(),
+                            "created_vertex_labels": diff.create_vertex_labels.len(),
+                            "created_edge_labels": diff.create_edge_labels.len(),
+                            "created_index_labels": diff.create_index_labels.len(),
+                        }),
+                        fmt,
+                    )?
+                }
+            }
             SchemaSubcmd::Diff { file } => {
                 let raw = tokio::fs::read_to_string(&file).await.map_err(|e| {
                     Error::new(ErrorKind::Io, e.to_string()).with_file(file.display().to_string())
                 })?;
-                let spec = hugegraph_model::schema::groovy::parse_groovy_schema(&raw)?;
+                let spec = load_schema_spec(&file, &raw)?;
                 let diff = SchemaOps { client: &client }.diff(&spec).await?;
                 format_output(
                     &json!({
@@ -798,21 +830,36 @@ async fn run_inner(cli: Cli) -> Result<()> {
             checkpoint,
             failure_file,
             retry_failures,
+            json_progress,
         } => {
             let report = if let Some(fail_path) = retry_failures {
                 LoaderBuilder::retry_failures(&client, &fail_path, 500).await?
             } else {
                 let mapping = LoadMapping::from_file(&file)?;
                 let cancel = spawn_ctrl_c_cancel();
-                LoaderBuilder::new(client, mapping)
-                    .with_config(LoaderConfig {
-                        loading_mode,
-                        checkpoint_path: checkpoint,
-                        failure_path: failure_file,
-                        ..LoaderConfig::default()
-                    })
-                    .run(cancel)
-                    .await?
+                let mut builder = LoaderBuilder::new(client, mapping).with_config(LoaderConfig {
+                    loading_mode,
+                    checkpoint_path: checkpoint,
+                    failure_path: failure_file,
+                    ..LoaderConfig::default()
+                });
+                if json_progress {
+                    builder = builder.on_progress(std::sync::Arc::new(|ev| {
+                        let line = match ev {
+                            LoadProgressEvent::VerticesCommitted(n) => {
+                                json!({ "event": "vertices_committed", "count": n })
+                            }
+                            LoadProgressEvent::EdgesCommitted(n) => {
+                                json!({ "event": "edges_committed", "count": n })
+                            }
+                            LoadProgressEvent::FailureRecorded(line_no) => {
+                                json!({ "event": "failure_recorded", "line": line_no })
+                            }
+                        };
+                        eprintln!("{line}");
+                    }));
+                }
+                builder.run(cancel).await?
             };
             format_output(
                 &json!({
@@ -969,6 +1016,24 @@ async fn run_task(client: &Client, cmd: TaskSubcmd, fmt: OutputFormat) -> Result
                 .await?;
             format_output(&info, fmt)
         }
+    }
+}
+
+fn load_schema_spec(path: &std::path::Path, raw: &str) -> Result<SchemaSpec> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("toml") => toml::from_str::<SchemaSpec>(raw).map_err(|e| {
+            Error::new(ErrorKind::Validation, format!("invalid TOML schema: {e}"))
+                .with_file(path.display().to_string())
+        }),
+        Some("json") => serde_json::from_str::<SchemaSpec>(raw).map_err(|e| {
+            Error::new(ErrorKind::Validation, format!("invalid JSON schema: {e}"))
+                .with_file(path.display().to_string())
+        }),
+        _ => hugegraph_model::schema::groovy::parse_groovy_schema(raw),
     }
 }
 

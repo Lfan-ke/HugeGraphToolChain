@@ -44,7 +44,7 @@ jdbc-mysql = ["hugegraph-loader?/jdbc-mysql"]
 kafka = ["hugegraph-loader?/kafka"]
 object-store = ["hugegraph-backup?/object-store", "hugegraph-loader?/object-store"]
 script = ["hugegraph-loader?/script"]
-cli = ["tools", "loader", "dep:clap", "dep:tokio", "dep:tokio-util"]
+cli = ["tools", "loader", "dep:clap", "dep:tokio", "dep:tokio-util", "dep:toml"]
 full = [
     "cli",
     "blocking",
@@ -76,6 +76,7 @@ hugegraph-tools = { workspace = true, optional = true }
 serde_json.workspace = true
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 wiremock.workspace = true

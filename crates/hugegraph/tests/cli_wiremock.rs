@@ -616,3 +616,108 @@ async fn cli_exercises_graphspace_cypher_and_spaces_via_wiremock() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn cli_schema_apply_diff_server_groovy_and_json_progress() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/versions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "versions": {"version": "1.7.0", "core": "1.7.0", "gremlin": "3.8.0", "api": "0.70"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/graphspaces/DEFAULT/graphs/hugegraph/schema"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "propertykeys": [], "vertexlabels": [], "edgelabels": [], "indexlabels": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "property_key": {"name": "name", "data_type": "TEXT", "cardinality": "SINGLE"},
+            "task_id": 0
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/gremlin"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": {"data": ["ok"], "meta": {}}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/graph/vertices/batch",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!(["1:alice"])))
+        .mount(&server)
+        .await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("ospp-cli-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let schema_toml = tmp_dir.join("schema.toml");
+    std::fs::write(
+        &schema_toml,
+        "[[property_keys]]\nname = \"name\"\ndata_type = \"TEXT\"\ncardinality = \"SINGLE\"\n",
+    )
+    .unwrap();
+    let schema_groovy = tmp_dir.join("schema.groovy");
+    std::fs::write(
+        &schema_groovy,
+        "schema.propertyKey('name').asText().ifNotExist().create()",
+    )
+    .unwrap();
+
+    let people_csv = tmp_dir.join("people.csv");
+    std::fs::write(&people_csv, "name\nalice\n").unwrap();
+    let load_toml = tmp_dir.join("load.toml");
+    std::fs::write(
+        &load_toml,
+        format!(
+            "[[sources]]\nid = \"people\"\nformat = \"csv\"\npath = \"{}\"\nheader = [\"name\"]\n\n[[vertices]]\nlabel = \"person\"\nsource = \"people\"\nid_field = \"name\"\n",
+            people_csv.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let uri = server.uri();
+    for args in [
+        vec!["schema", "diff", schema_toml.to_str().unwrap()],
+        vec!["schema", "apply", schema_toml.to_str().unwrap()],
+        vec![
+            "schema",
+            "apply-groovy",
+            schema_groovy.to_str().unwrap(),
+            "--server-groovy",
+        ],
+        vec![
+            "load",
+            "--file",
+            load_toml.to_str().unwrap(),
+            "--json-progress",
+        ],
+    ] {
+        let mut full = vec![
+            "hugegraph",
+            "--url",
+            &uri,
+            "--graphspace",
+            "DEFAULT",
+            "--format",
+            "json",
+        ];
+        full.extend(args);
+        let cli = Cli::try_parse_from(full).unwrap();
+        assert_eq!(run(cli).await, ExitCode::Ok);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

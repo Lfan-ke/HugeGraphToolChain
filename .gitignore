@@ -5,6 +5,8 @@
 target/
 *.lock
 _*
+!docs/**/_*
+!docs/**/_*/**
 *.rs.bk
 CLAUDE.md
 AGENTS.md

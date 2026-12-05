@@ -25,6 +25,7 @@ header:
 
   paths-ignore:
     - '.git/**'
+    - '.github/**'
     - '**/*.md'
     - '**/*.json'
     - '**/*.txt'

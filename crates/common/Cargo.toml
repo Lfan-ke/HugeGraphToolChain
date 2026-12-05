@@ -29,11 +29,16 @@ homepage.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+zstd = ["dep:zstd"]
+
 [dependencies]
 blake3.workspace = true
 flate2.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures.workspace = true

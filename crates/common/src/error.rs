@@ -37,6 +37,7 @@ pub enum ErrorKind {
     Timeout,
     Server,
     Unsupported,
+    Cancelled,
 }
 
 #[derive(Debug)]

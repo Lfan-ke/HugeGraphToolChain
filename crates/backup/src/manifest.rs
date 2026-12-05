@@ -25,6 +25,8 @@ pub enum BackupCompression {
     None,
     #[default]
     Gzip,
+    #[cfg(feature = "zstd")]
+    Zstd,
 }
 
 impl BackupCompression {
@@ -32,6 +34,8 @@ impl BackupCompression {
         match self {
             Self::None => CompressionCodec::None,
             Self::Gzip => CompressionCodec::Gzip,
+            #[cfg(feature = "zstd")]
+            Self::Zstd => CompressionCodec::Zstd,
         }
     }
 
@@ -39,6 +43,8 @@ impl BackupCompression {
         match self {
             Self::None => "jsonl",
             Self::Gzip => "jsonl.gz",
+            #[cfg(feature = "zstd")]
+            Self::Zstd => "jsonl.zst",
         }
     }
 }

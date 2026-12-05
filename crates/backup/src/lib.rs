@@ -18,6 +18,8 @@
 pub mod archive;
 pub mod formatter;
 pub mod manifest;
+#[cfg(feature = "object-store")]
+pub mod object_store_backend;
 pub mod store;
 mod zip_shard;
 
@@ -27,4 +29,6 @@ pub use manifest::{
     AuthBackupBundle, AuthRestoreConflictStrategy, BackupCompression, BackupManifest, ShardKind,
     ShardMeta,
 };
+#[cfg(feature = "object-store")]
+pub use object_store_backend::ObjectStoreArchive;
 pub use store::{ArchiveStore, BoxFuture, LocalArchiveStore};

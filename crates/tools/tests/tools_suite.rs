@@ -102,6 +102,8 @@ async fn backup_restore_and_doctor_unlock_loading() {
             include_vertices: true,
             include_edges: true,
             layout: Default::default(),
+            parent_snapshot_id: None,
+            retention: None,
         })
         .await
         .unwrap();
@@ -114,6 +116,8 @@ async fn backup_restore_and_doctor_unlock_loading() {
             include_vertices: true,
             include_edges: true,
             batch_size: 100,
+            clean: false,
+            retry: 0,
         })
         .await
         .unwrap();

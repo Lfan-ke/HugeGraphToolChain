@@ -39,6 +39,8 @@ pub struct BackupRequest {
     pub include_vertices: bool,
     pub include_edges: bool,
     pub layout: ArchiveFormatMode,
+    pub parent_snapshot_id: Option<String>,
+    pub retention: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,8 @@ pub struct RestoreRequest {
     pub include_vertices: bool,
     pub include_edges: bool,
     pub batch_size: usize,
+    pub clean: bool,
+    pub retry: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +87,9 @@ impl<'a> BackupOps<'a> {
         let mut writer =
             ArchiveWriter::new(store, &req.snapshot_id, graphspace, graph, req.compression)
                 .with_format(req.layout);
+        if let Some(parent) = &req.parent_snapshot_id {
+            writer = writer.with_parent_snapshot(parent);
+        }
 
         if req.include_schema {
             let schema = self.client.schema().snapshot().await?;
@@ -132,6 +139,24 @@ impl<'a> BackupOps<'a> {
         }
 
         let manifest = writer.commit().await?;
+        if let Some(keep) = req.retention
+            && keep > 0
+            && let Some(parent_dir) = req.directory.parent()
+            && let Ok(entries) = std::fs::read_dir(parent_dir)
+        {
+            let mut snaps: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && p.join("manifest.json").exists())
+                .collect();
+            snaps.sort();
+            while snaps.len() > keep {
+                let oldest = snaps.remove(0);
+                if oldest != req.directory {
+                    let _ = std::fs::remove_dir_all(oldest);
+                }
+            }
+        }
         Ok(BackupSummary {
             snapshot_id: manifest.snapshot_id,
             vertices: total_v,
@@ -141,6 +166,13 @@ impl<'a> BackupOps<'a> {
     }
 
     pub async fn restore(&self, req: &RestoreRequest) -> Result<RestoreSummary> {
+        if req.clean {
+            let graph = &self.client.resolver().graph;
+            self.client
+                .graphs()
+                .clear(graph, "I'm sure to delete all data")
+                .await?;
+        }
         let store: Arc<dyn ArchiveStore> = Arc::new(LocalArchiveStore::new(&req.directory));
         let reader = ArchiveReader::open(store).await?;
 

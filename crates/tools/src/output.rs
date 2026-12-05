@@ -40,6 +40,7 @@ pub fn map_error_to_exit_code(err: &Error) -> ExitCode {
     match err.kind {
         ErrorKind::Validation | ErrorKind::Config | ErrorKind::Codec => ExitCode::Usage,
         ErrorKind::Auth => ExitCode::Auth,
+        ErrorKind::Cancelled => ExitCode::Interrupted,
         ErrorKind::Transport | ErrorKind::Timeout => ExitCode::Network,
         ErrorKind::Server
         | ErrorKind::NotFound

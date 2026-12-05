@@ -34,6 +34,7 @@ pub struct HttpTransportConfig {
     pub base_url: String,
     pub timeout: Duration,
     pub retry: RetryPolicy,
+    pub ca_cert_pem: Option<Vec<u8>>,
 }
 
 impl HttpTransportConfig {
@@ -42,6 +43,7 @@ impl HttpTransportConfig {
             base_url: base_url.into(),
             timeout: Duration::from_secs(30),
             retry: RetryPolicy::default(),
+            ca_cert_pem: None,
         }
     }
 }
@@ -64,17 +66,26 @@ impl std::fmt::Debug for dyn AsyncRuntime {
 
 impl HttpTransport {
     pub fn new(config: HttpTransportConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(config.timeout)
-            .gzip(true)
-            .build()
-            .map_err(|e| {
+            .gzip(true);
+        if let Some(pem) = &config.ca_cert_pem {
+            let cert = reqwest::Certificate::from_pem(pem).map_err(|e| {
                 Error::new(
-                    ErrorKind::Transport,
-                    format!("failed to build HTTP client: {e}"),
+                    ErrorKind::Validation,
+                    format!("invalid CA certificate PEM: {e}"),
                 )
                 .with_source(e)
             })?;
+            builder = builder.add_root_certificate(cert);
+        }
+        let client = builder.build().map_err(|e| {
+            Error::new(
+                ErrorKind::Transport,
+                format!("failed to build HTTP client: {e}"),
+            )
+            .with_source(e)
+        })?;
         Ok(Self {
             client,
             base_url: config.base_url.trim_end_matches('/').to_owned(),

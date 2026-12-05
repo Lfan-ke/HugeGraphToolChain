@@ -37,8 +37,26 @@ loader = ["client", "dep:hugegraph-loader"]
 backup = ["dep:hugegraph-backup"]
 tools = ["client", "backup", "dep:hugegraph-tools"]
 macros = ["dep:hugegraph-macros"]
+zstd = ["hugegraph-common/zstd", "hugegraph-backup?/zstd"]
+parquet = ["hugegraph-loader?/parquet"]
+jdbc-postgres = ["hugegraph-loader?/jdbc-postgres"]
+jdbc-mysql = ["hugegraph-loader?/jdbc-mysql"]
+kafka = ["hugegraph-loader?/kafka"]
+object-store = ["hugegraph-backup?/object-store", "hugegraph-loader?/object-store"]
+script = ["hugegraph-loader?/script"]
 cli = ["tools", "loader", "dep:clap", "dep:tokio", "dep:tokio-util"]
-full = ["cli", "blocking", "macros"]
+full = [
+    "cli",
+    "blocking",
+    "macros",
+    "zstd",
+    "parquet",
+    "jdbc-postgres",
+    "jdbc-mysql",
+    "kafka",
+    "object-store",
+    "script",
+]
 
 [[bin]]
 name = "hugegraph"

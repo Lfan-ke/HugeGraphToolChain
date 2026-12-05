@@ -60,6 +60,8 @@ impl From<FormatArg> for OutputFormat {
 pub enum CompressionArg {
     None,
     Gzip,
+    #[cfg(feature = "zstd")]
+    Zstd,
 }
 
 impl From<CompressionArg> for BackupCompression {
@@ -67,6 +69,27 @@ impl From<CompressionArg> for BackupCompression {
         match value {
             CompressionArg::None => Self::None,
             CompressionArg::Gzip => Self::Gzip,
+            #[cfg(feature = "zstd")]
+            CompressionArg::Zstd => Self::Zstd,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BackupTypesArg {
+    All,
+    Schema,
+    Vertex,
+    Edge,
+}
+
+impl BackupTypesArg {
+    fn flags(self) -> (bool, bool, bool) {
+        match self {
+            Self::All => (true, true, true),
+            Self::Schema => (true, false, false),
+            Self::Vertex => (false, true, false),
+            Self::Edge => (false, false, true),
         }
     }
 }
@@ -135,6 +158,8 @@ pub struct Cli {
     pub password: Option<String>,
     #[arg(long, env = "HUGEGRAPH_TOKEN", global = true)]
     pub token: Option<String>,
+    #[arg(long, env = "HUGEGRAPH_CA_CERT", global = true)]
+    pub ca_cert: Option<PathBuf>,
     #[arg(
         long,
         env = "HUGEGRAPH_TIMEOUT_SECS",
@@ -190,12 +215,26 @@ pub enum RootCommand {
         shard_size: usize,
         #[arg(long, value_enum, default_value_t = BackupLayoutArg::Native)]
         layout: BackupLayoutArg,
+        #[arg(long, value_enum, default_value_t = BackupTypesArg::All)]
+        types: BackupTypesArg,
+        #[arg(long)]
+        incremental: Option<String>,
+        #[arg(long)]
+        retention: Option<usize>,
     },
     Restore {
         #[arg(short, long)]
         directory: PathBuf,
         #[arg(long, default_value_t = 500)]
         batch_size: usize,
+        #[arg(long, value_enum, default_value_t = BackupTypesArg::All)]
+        types: BackupTypesArg,
+        #[arg(long)]
+        clean: bool,
+        #[arg(long, default_value_t = 3)]
+        retry: usize,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
     },
     Migrate {
         #[arg(long)]
@@ -232,6 +271,8 @@ pub enum RootCommand {
         checkpoint: Option<PathBuf>,
         #[arg(long)]
         failure_file: Option<PathBuf>,
+        #[arg(long)]
+        retry_failures: Option<PathBuf>,
     },
     Import {
         file: PathBuf,
@@ -251,6 +292,8 @@ pub enum RootCommand {
         target_label: Option<String>,
         #[arg(long, default_value_t = 500)]
         batch_size: usize,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
     },
     // Java hugegraph-tools compatibility aliases.
     #[command(name = "graph-list", hide = true)]
@@ -347,6 +390,12 @@ pub enum SchemaSubcmd {
     ApplyGroovy {
         file: PathBuf,
     },
+    Diff {
+        file: PathBuf,
+    },
+    Export {
+        file: PathBuf,
+    },
     PropertyKey {
         #[arg(long)]
         name: String,
@@ -419,6 +468,9 @@ async fn build_client(cli: &Cli) -> Result<Client> {
     let mut builder = Client::builder(&cli.url)
         .graph(&cli.graph)
         .timeout(Duration::from_secs(cli.timeout_secs));
+    if let Some(ca) = &cli.ca_cert {
+        builder = builder.ca_cert_path(ca)?;
+    }
     if let Some(gs) = &cli.graphspace {
         builder = builder.graphspace(gs);
     }
@@ -494,6 +546,29 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     }),
                     fmt,
                 )?
+            }
+            SchemaSubcmd::Diff { file } => {
+                let raw = tokio::fs::read_to_string(&file).await.map_err(|e| {
+                    Error::new(ErrorKind::Io, e.to_string()).with_file(file.display().to_string())
+                })?;
+                let spec = hugegraph_model::schema::groovy::parse_groovy_schema(&raw)?;
+                let diff = SchemaOps { client: &client }.diff(&spec).await?;
+                format_output(
+                    &json!({
+                        "create_property_keys": diff.create_property_keys.len(),
+                        "create_vertex_labels": diff.create_vertex_labels.len(),
+                        "create_edge_labels": diff.create_edge_labels.len(),
+                        "create_index_labels": diff.create_index_labels.len(),
+                    }),
+                    fmt,
+                )?
+            }
+            SchemaSubcmd::Export { file } => {
+                let snap = SchemaOps { client: &client }.show().await?;
+                let bytes = serde_json::to_vec_pretty(&snap)
+                    .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()))?;
+                hugegraph_common::write_atomic(&file, &bytes)?;
+                format_output(&json!({ "exported": file.display().to_string() }), fmt)?
             }
             SchemaSubcmd::PropertyKey { name, data_type } => {
                 let dt: DataType = serde_json::from_value(json!(data_type.to_ascii_uppercase()))
@@ -631,17 +706,23 @@ async fn run_inner(cli: Cli) -> Result<()> {
             compression,
             shard_size,
             layout,
+            types,
+            incremental,
+            retention,
         } => {
+            let (include_schema, include_vertices, include_edges) = types.flags();
             let summary = BackupOps { client: &client }
                 .backup(&BackupRequest {
                     directory,
                     snapshot_id,
                     compression: compression.into(),
                     shard_size,
-                    include_schema: true,
-                    include_vertices: true,
-                    include_edges: true,
+                    include_schema,
+                    include_vertices,
+                    include_edges,
                     layout: layout.into(),
+                    parent_snapshot_id: incremental,
+                    retention,
                 })
                 .await?;
             format_output(&summary, fmt)?
@@ -649,14 +730,21 @@ async fn run_inner(cli: Cli) -> Result<()> {
         RootCommand::Restore {
             directory,
             batch_size,
+            types,
+            clean,
+            retry,
+            threads: _,
         } => {
+            let (include_schema, include_vertices, include_edges) = types.flags();
             let summary = BackupOps { client: &client }
                 .restore(&RestoreRequest {
                     directory,
-                    include_schema: true,
-                    include_vertices: true,
-                    include_edges: true,
+                    include_schema,
+                    include_vertices,
+                    include_edges,
                     batch_size,
+                    clean,
+                    retry,
                 })
                 .await?;
             format_output(&summary, fmt)?
@@ -709,17 +797,23 @@ async fn run_inner(cli: Cli) -> Result<()> {
             loading_mode,
             checkpoint,
             failure_file,
+            retry_failures,
         } => {
-            let mapping = LoadMapping::from_file(&file)?;
-            let report = LoaderBuilder::new(client, mapping)
-                .with_config(LoaderConfig {
-                    loading_mode,
-                    checkpoint_path: checkpoint,
-                    failure_path: failure_file,
-                    ..LoaderConfig::default()
-                })
-                .run(CancellationToken::new())
-                .await?;
+            let report = if let Some(fail_path) = retry_failures {
+                LoaderBuilder::retry_failures(&client, &fail_path, 500).await?
+            } else {
+                let mapping = LoadMapping::from_file(&file)?;
+                let cancel = spawn_ctrl_c_cancel();
+                LoaderBuilder::new(client, mapping)
+                    .with_config(LoaderConfig {
+                        loading_mode,
+                        checkpoint_path: checkpoint,
+                        failure_path: failure_file,
+                        ..LoaderConfig::default()
+                    })
+                    .run(cancel)
+                    .await?
+            };
             format_output(
                 &json!({
                     "vertices_loaded": report.vertices_loaded,
@@ -739,6 +833,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
             target_field,
             target_label,
             batch_size,
+            threads,
         } => {
             let src = SourceSpec {
                 id: "cli".to_owned(),
@@ -778,12 +873,14 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     ..VertexMapping::default()
                 });
             }
+            let cancel = spawn_ctrl_c_cancel();
             let report = LoaderBuilder::new(client, mapping)
                 .with_config(LoaderConfig {
                     batch_size: batch_size.max(1),
+                    workers: threads.max(1),
                     ..LoaderConfig::default()
                 })
-                .run(CancellationToken::new())
+                .run(cancel)
                 .await?;
             if report.failures > 0 {
                 return Err(Error::new(
@@ -803,6 +900,17 @@ async fn run_inner(cli: Cli) -> Result<()> {
     };
     println!("{out}");
     Ok(())
+}
+
+fn spawn_ctrl_c_cancel() -> CancellationToken {
+    let token = CancellationToken::new();
+    let child = token.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            child.cancel();
+        }
+    });
+    token
 }
 
 async fn run_graph(client: &Client, cmd: GraphSubcmd, fmt: OutputFormat) -> Result<String> {

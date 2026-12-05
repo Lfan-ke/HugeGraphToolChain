@@ -153,6 +153,41 @@ impl LoaderBuilder {
         run_res
     }
 
+    pub async fn retry_failures(
+        client: &Client,
+        failure_path: &std::path::Path,
+        batch_size: usize,
+    ) -> Result<LoadReport> {
+        let records = crate::checkpoint::read_failure_records(failure_path)?;
+        let mut vertices = Vec::new();
+        let mut edges = Vec::new();
+        for rec in records {
+            if rec.raw.trim().is_empty() {
+                continue;
+            }
+            if rec.kind == "vertex" {
+                if let Ok(v) = serde_json::from_str::<NewVertex>(&rec.raw) {
+                    vertices.push(v);
+                }
+            } else if rec.kind == "edge"
+                && let Ok(e) = serde_json::from_str::<NewEdge>(&rec.raw)
+            {
+                edges.push(e);
+            }
+        }
+        let step = batch_size.max(1);
+        let mut report = LoadReport::default();
+        for chunk in vertices.chunks(step) {
+            client.graph().create_vertices(chunk).await?;
+            report.vertices_loaded += chunk.len();
+        }
+        for chunk in edges.chunks(step) {
+            client.graph().create_edges(chunk).await?;
+            report.edges_loaded += chunk.len();
+        }
+        Ok(report)
+    }
+
     async fn run_inner(&mut self, cancel: CancellationToken) -> Result<LoadReport> {
         let ckpt_store: Option<Arc<dyn CheckpointStore>> =
             self.checkpoint_store.clone().or_else(|| {

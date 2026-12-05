@@ -29,10 +29,18 @@ homepage.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+zstd = ["hugegraph-common/zstd"]
+object-store = ["dep:object_store", "dep:bytes", "dep:futures"]
+
 [dependencies]
+bytes = { workspace = true, optional = true }
 flate2.workspace = true
+futures = { workspace = true, optional = true }
 hugegraph-common.workspace = true
 hugegraph-model.workspace = true
+object_store = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

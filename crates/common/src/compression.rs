@@ -28,6 +28,8 @@ pub enum CompressionCodec {
     #[default]
     None,
     Gzip,
+    #[cfg(feature = "zstd")]
+    Zstd,
 }
 
 impl CompressionCodec {
@@ -44,6 +46,10 @@ impl CompressionCodec {
                     Error::new(ErrorKind::Codec, format!("gzip finish failed: {e}")).with_source(e)
                 })
             }
+            #[cfg(feature = "zstd")]
+            Self::Zstd => zstd::stream::encode_all(input, 3).map_err(|e| {
+                Error::new(ErrorKind::Codec, format!("zstd compress failed: {e}")).with_source(e)
+            }),
         }
     }
 
@@ -59,6 +65,10 @@ impl CompressionCodec {
                 })?;
                 Ok(out)
             }
+            #[cfg(feature = "zstd")]
+            Self::Zstd => zstd::stream::decode_all(input).map_err(|e| {
+                Error::new(ErrorKind::Codec, format!("zstd decompress failed: {e}")).with_source(e)
+            }),
         }
     }
 }

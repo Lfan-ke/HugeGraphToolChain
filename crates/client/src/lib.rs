@@ -72,6 +72,7 @@ pub struct ClientBuilder {
     auth: AuthConfig,
     timeout: Duration,
     retry: RetryPolicy,
+    ca_cert_pem: Option<Vec<u8>>,
     observer: Option<Arc<dyn RequestObserver>>,
     transport: Option<Arc<dyn DynTransport>>,
 }
@@ -97,6 +98,7 @@ impl ClientBuilder {
             auth: AuthConfig::None,
             timeout: Duration::from_secs(30),
             retry: RetryPolicy::default(),
+            ca_cert_pem: None,
             observer: None,
             transport: None,
         }
@@ -130,6 +132,21 @@ impl ClientBuilder {
     pub fn retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
         self
+    }
+
+    pub fn ca_cert_pem(mut self, pem: Vec<u8>) -> Self {
+        self.ca_cert_pem = Some(pem);
+        self
+    }
+
+    pub fn ca_cert_path(mut self, path: &std::path::Path) -> Result<Self> {
+        let bytes = std::fs::read(path).map_err(|e| {
+            Error::new(ErrorKind::Io, format!("failed to read CA cert: {e}"))
+                .with_file(path.display().to_string())
+                .with_source(e)
+        })?;
+        self.ca_cert_pem = Some(bytes);
+        Ok(self)
     }
 
     pub fn observer(mut self, observer: Arc<dyn RequestObserver>) -> Self {
@@ -200,6 +217,7 @@ impl ClientBuilder {
         let mut cfg = HttpTransportConfig::new(&self.base_url);
         cfg.timeout = self.timeout;
         cfg.retry = self.retry;
+        cfg.ca_cert_pem = self.ca_cert_pem.clone();
 
         let auth: Arc<dyn AuthProvider> = match &self.auth {
             AuthConfig::None => Arc::new(NoAuth),

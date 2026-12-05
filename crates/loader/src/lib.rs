@@ -19,7 +19,10 @@ pub mod checkpoint;
 pub mod framer;
 pub mod mapping;
 pub mod pipeline;
+#[cfg(feature = "script")]
+pub mod script;
 pub mod source;
+pub mod sources;
 pub mod transform;
 
 pub use checkpoint::{
@@ -29,6 +32,8 @@ pub use checkpoint::{
 pub use framer::{LineFramer, PhysicalLine};
 pub use mapping::{EdgeMapping, FileFormat, LoadMapping, SourceSpec, VertexMapping};
 pub use pipeline::{LoadProgressEvent, LoadReport, LoaderBuilder, LoaderConfig};
+#[cfg(feature = "script")]
+pub use script::RhaiTransform;
 pub use source::{
     BoxFuture, CursorPosition, INPUT_SOURCE_PLUGINS, InputSource, InputUnit, LocalFileSource,
     PluginDescriptor, RecordRow, RowStream,

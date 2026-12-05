@@ -1,0 +1,109 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Builds the Hugo site in docs/ and publishes it to this repository's Pages.
+#
+# The theme and layouts are reused from apache/hugegraph-doc (Hugo module
+# github.com/pgsty/oink), so the site matches the rest of the HugeGraph
+# documentation instead of introducing a second visual language.
+
+name: Docs
+
+on:
+  push:
+    branches: [rustify]
+    paths:
+      - "docs/**"
+      - "crates/**"
+      - "hugegraph/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go for Hugo modules
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: docs/go.mod
+          cache-dependency-path: docs/go.sum
+
+      - name: Set up Hugo
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: latest
+          extended: true
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The crates are not on crates.io yet, so docs.rs cannot host them. The
+      # API reference is built here and shipped next to the handbook.
+      - name: Build API reference
+        run: |
+          cargo doc --locked --no-deps --workspace --all-features
+          rm -rf docs/static/api
+          mkdir -p docs/static/api
+          cp -r target/doc/. docs/static/api/
+          printf '%s\n' '<meta http-equiv="refresh" content="0; url=hugegraph/index.html">' \
+            > docs/static/api/index.html
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Resolve theme module
+        working-directory: docs
+        run: hugo mod get
+
+      - name: Build site
+        working-directory: docs
+        env:
+          HUGO_BASEURL: ${{ steps.pages.outputs.base_url }}/
+        run: hugo --minify --baseURL "$HUGO_BASEURL"
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

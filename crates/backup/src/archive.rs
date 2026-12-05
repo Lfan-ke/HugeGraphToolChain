@@ -21,12 +21,14 @@ use hugegraph_common::{Error, ErrorKind, RelPath, Result, blake3_hex};
 use hugegraph_model::{Edge, SchemaSnapshot, Vertex};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
 use crate::manifest::{AuthBackupBundle, BackupCompression, BackupManifest, ShardKind, ShardMeta};
 use crate::store::ArchiveStore;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ArchiveFormatMode {
+    #[default]
     NativeV1,
     LegacyJava,
 }
@@ -35,6 +37,7 @@ pub enum ArchiveFormatMode {
 pub struct ArchiveWriter {
     store: Arc<dyn ArchiveStore>,
     manifest: BackupManifest,
+    format: ArchiveFormatMode,
 }
 
 impl ArchiveWriter {
@@ -58,7 +61,13 @@ impl ArchiveWriter {
                 schema_files: Vec::new(),
                 shards: Vec::new(),
             },
+            format: ArchiveFormatMode::NativeV1,
         }
+    }
+
+    pub fn with_format(mut self, format: ArchiveFormatMode) -> Self {
+        self.format = format;
+        self
     }
 
     pub fn with_parent_snapshot(mut self, parent_id: impl Into<String>) -> Self {
@@ -67,24 +76,44 @@ impl ArchiveWriter {
     }
 
     pub async fn write_schema(&mut self, schema: &SchemaSnapshot) -> Result<()> {
-        let entries: [(&str, Vec<u8>); 4] = [
-            (
-                "schema/property_keys.json",
-                to_json_bytes(&schema.propertykeys)?,
-            ),
-            (
-                "schema/vertex_labels.json",
-                to_json_bytes(&schema.vertexlabels)?,
-            ),
-            (
-                "schema/edge_labels.json",
-                to_json_bytes(&schema.edgelabels)?,
-            ),
-            (
-                "schema/index_labels.json",
-                to_json_bytes(&schema.indexlabels)?,
-            ),
-        ];
+        let entries: [(&str, Vec<u8>); 4] = match self.format {
+            ArchiveFormatMode::NativeV1 => [
+                (
+                    "schema/property_keys.json",
+                    to_json_bytes(&schema.propertykeys)?,
+                ),
+                (
+                    "schema/vertex_labels.json",
+                    to_json_bytes(&schema.vertexlabels)?,
+                ),
+                (
+                    "schema/edge_labels.json",
+                    to_json_bytes(&schema.edgelabels)?,
+                ),
+                (
+                    "schema/index_labels.json",
+                    to_json_bytes(&schema.indexlabels)?,
+                ),
+            ],
+            ArchiveFormatMode::LegacyJava => [
+                (
+                    "property_keys",
+                    to_json_bytes(&json!({ "propertykeys": &schema.propertykeys }))?,
+                ),
+                (
+                    "vertex_labels",
+                    to_json_bytes(&json!({ "vertexlabels": &schema.vertexlabels }))?,
+                ),
+                (
+                    "edge_labels",
+                    to_json_bytes(&json!({ "edgelabels": &schema.edgelabels }))?,
+                ),
+                (
+                    "index_labels",
+                    to_json_bytes(&json!({ "indexlabels": &schema.indexlabels }))?,
+                ),
+            ],
+        };
         for (path, bytes) in entries {
             let rel = RelPath::parse(path)?;
             self.store.write_part(&rel, &bytes).await?;
@@ -100,21 +129,61 @@ impl ArchiveWriter {
         shard_index: usize,
         vertices: &[Vertex],
     ) -> Result<()> {
-        let path = format!(
-            "data/vertices/shard-{shard_index:04}.{}",
-            self.manifest.compression.extension()
-        );
-        self.write_ndjson_shard(ShardKind::Vertices, &path, vertices)
-            .await
+        match self.format {
+            ArchiveFormatMode::NativeV1 => {
+                let path = format!(
+                    "data/vertices/shard-{shard_index:04}.{}",
+                    self.manifest.compression.extension()
+                );
+                self.write_ndjson_shard(ShardKind::Vertices, &path, vertices)
+                    .await
+            }
+            ArchiveFormatMode::LegacyJava => {
+                let path = format!("vertices{shard_index}");
+                self.write_legacy_shard(ShardKind::Vertices, &path, "vertices", vertices)
+                    .await
+            }
+        }
     }
 
     pub async fn write_edge_shard(&mut self, shard_index: usize, edges: &[Edge]) -> Result<()> {
-        let path = format!(
-            "data/edges/shard-{shard_index:04}.{}",
-            self.manifest.compression.extension()
-        );
-        self.write_ndjson_shard(ShardKind::Edges, &path, edges)
-            .await
+        match self.format {
+            ArchiveFormatMode::NativeV1 => {
+                let path = format!(
+                    "data/edges/shard-{shard_index:04}.{}",
+                    self.manifest.compression.extension()
+                );
+                self.write_ndjson_shard(ShardKind::Edges, &path, edges)
+                    .await
+            }
+            ArchiveFormatMode::LegacyJava => {
+                let path = format!("edges{shard_index}");
+                self.write_legacy_shard(ShardKind::Edges, &path, "edges", edges)
+                    .await
+            }
+        }
+    }
+
+    async fn write_legacy_shard<T: Serialize>(
+        &mut self,
+        kind: ShardKind,
+        path: &str,
+        envelope_key: &str,
+        items: &[T],
+    ) -> Result<()> {
+        let raw = serde_json::to_vec(&json!({ envelope_key: items }))
+            .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()).with_source(e))?;
+        let encoded = hugegraph_common::CompressionCodec::Gzip.compress(&raw)?;
+        let digest = blake3_hex(&encoded);
+        let rel = RelPath::parse(path)?;
+        self.store.write_part(&rel, &encoded).await?;
+        self.manifest.shards.push(ShardMeta {
+            kind,
+            path: path.to_owned(),
+            count: items.len(),
+            blake3: digest,
+        });
+        Ok(())
     }
 
     async fn write_ndjson_shard<T: Serialize>(
@@ -160,9 +229,11 @@ impl ArchiveWriter {
     }
 
     pub async fn commit(self) -> Result<BackupManifest> {
-        let bytes = to_json_bytes(&self.manifest)?;
-        let rel = RelPath::parse("manifest.json")?;
-        self.store.write_part(&rel, &bytes).await?;
+        if self.format == ArchiveFormatMode::NativeV1 {
+            let bytes = to_json_bytes(&self.manifest)?;
+            let rel = RelPath::parse("manifest.json")?;
+            self.store.write_part(&rel, &bytes).await?;
+        }
         Ok(self.manifest)
     }
 }
@@ -182,6 +253,15 @@ impl ArchiveReader {
             let manifest: BackupManifest = serde_json::from_slice(&bytes).map_err(|e| {
                 Error::new(ErrorKind::Codec, format!("invalid manifest: {e}")).with_source(e)
             })?;
+            if manifest.format_version != 1 {
+                return Err(Error::new(
+                    ErrorKind::Validation,
+                    format!(
+                        "unsupported backup format_version: {}",
+                        manifest.format_version
+                    ),
+                ));
+            }
             return Ok(Self {
                 store,
                 mode: ArchiveFormatMode::NativeV1,
@@ -224,10 +304,18 @@ impl ArchiveReader {
                 })
             }
             ArchiveFormatMode::LegacyJava => {
-                let propertykeys = self.read_json_or_default("property_keys").await?;
-                let vertexlabels = self.read_json_or_default("vertex_labels").await?;
-                let edgelabels = self.read_json_or_default("edge_labels").await?;
-                let indexlabels = self.read_json_or_default("index_labels").await?;
+                let propertykeys = self
+                    .read_legacy_schema_field("property_keys", "propertykeys")
+                    .await?;
+                let vertexlabels = self
+                    .read_legacy_schema_field("vertex_labels", "vertexlabels")
+                    .await?;
+                let edgelabels = self
+                    .read_legacy_schema_field("edge_labels", "edgelabels")
+                    .await?;
+                let indexlabels = self
+                    .read_legacy_schema_field("index_labels", "indexlabels")
+                    .await?;
                 Ok(SchemaSnapshot {
                     propertykeys,
                     vertexlabels,
@@ -241,14 +329,19 @@ impl ArchiveReader {
     pub async fn read_vertices(&self) -> Result<Vec<Vertex>> {
         match self.mode {
             ArchiveFormatMode::NativeV1 => self.read_native_shards(ShardKind::Vertices).await,
-            ArchiveFormatMode::LegacyJava => self.read_legacy_records("vertex_").await,
+            ArchiveFormatMode::LegacyJava => {
+                self.read_legacy_records(&["vertex_", "vertices"], "vertices")
+                    .await
+            }
         }
     }
 
     pub async fn read_edges(&self) -> Result<Vec<Edge>> {
         match self.mode {
             ArchiveFormatMode::NativeV1 => self.read_native_shards(ShardKind::Edges).await,
-            ArchiveFormatMode::LegacyJava => self.read_legacy_records("edge_").await,
+            ArchiveFormatMode::LegacyJava => {
+                self.read_legacy_records(&["edge_", "edges"], "edges").await
+            }
         }
     }
 
@@ -297,22 +390,84 @@ impl ArchiveReader {
         Ok(out)
     }
 
-    async fn read_legacy_records<T: DeserializeOwned>(&self, file_prefix: &str) -> Result<Vec<T>> {
+    async fn read_legacy_schema_field<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        envelope_key: &str,
+    ) -> Result<Vec<T>> {
+        let rel = RelPath::parse(path)?;
+        if !self.store.exists(&rel).await? {
+            return Ok(Vec::new());
+        }
+        let raw = self.store.read_part(&rel).await?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()).with_file(path))?;
+        if val.is_array() {
+            return serde_json::from_value(val)
+                .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()).with_file(path));
+        }
+        if let Some(arr) = val.get(envelope_key) {
+            return serde_json::from_value(arr.clone())
+                .map_err(|e| Error::new(ErrorKind::Codec, e.to_string()).with_file(path));
+        }
+        Ok(Vec::new())
+    }
+
+    async fn read_legacy_records<T: DeserializeOwned>(
+        &self,
+        file_prefixes: &[&str],
+        envelope_key: &str,
+    ) -> Result<Vec<T>> {
         let parts = self.store.list_parts(None).await?;
         let mut out = Vec::new();
         for rel in parts {
             let name = rel.as_str().rsplit('/').next().unwrap_or("");
-            if !name.starts_with(file_prefix) {
+            if [
+                "property_keys",
+                "vertex_labels",
+                "edge_labels",
+                "index_labels",
+            ]
+            .contains(&name)
+                || !file_prefixes.iter().any(|pfx| name.starts_with(pfx))
+            {
                 continue;
             }
-            let bytes = self.store.read_part(&rel).await?;
+            let raw_bytes = self.store.read_part(&rel).await?;
+            let bytes = if raw_bytes.starts_with(&[0x1f, 0x8b]) {
+                hugegraph_common::CompressionCodec::Gzip
+                    .decompress(&raw_bytes)
+                    .map_err(|e| {
+                        Error::new(ErrorKind::Codec, e.message.clone()).with_file(rel.as_str())
+                    })?
+            } else {
+                raw_bytes
+            };
             let trimmed = String::from_utf8_lossy(&bytes);
             let s = trimmed.trim();
+            if s.is_empty() {
+                continue;
+            }
             if s.starts_with('[') {
                 let items: Vec<T> = serde_json::from_str(s).map_err(|e| {
                     Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
                 })?;
                 out.extend(items);
+            } else if s.starts_with('{') {
+                let val: serde_json::Value = serde_json::from_str(s).map_err(|e| {
+                    Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
+                })?;
+                if let Some(arr) = val.get(envelope_key) {
+                    let items: Vec<T> = serde_json::from_value(arr.clone()).map_err(|e| {
+                        Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
+                    })?;
+                    out.extend(items);
+                } else {
+                    let item: T = serde_json::from_value(val).map_err(|e| {
+                        Error::new(ErrorKind::Codec, e.to_string()).with_file(rel.as_str())
+                    })?;
+                    out.push(item);
+                }
             } else {
                 for line in s.lines() {
                     let line = line.trim();

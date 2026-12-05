@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use hugegraph_backup::{
-    ArchiveReader, ArchiveStore, ArchiveWriter, AuthBackupBundle, AuthRestoreConflictStrategy,
-    BackupCompression, DumpFormatter, LocalArchiveStore,
+    ArchiveFormatMode, ArchiveReader, ArchiveStore, ArchiveWriter, AuthBackupBundle,
+    AuthRestoreConflictStrategy, BackupCompression, DumpFormatter, LocalArchiveStore,
 };
 use hugegraph_client::Client;
 use hugegraph_client::graph::{EdgeQuery, VertexQuery};
@@ -38,6 +38,7 @@ pub struct BackupRequest {
     pub include_schema: bool,
     pub include_vertices: bool,
     pub include_edges: bool,
+    pub layout: ArchiveFormatMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +81,8 @@ impl<'a> BackupOps<'a> {
         let graph = &self.client.resolver().graph;
 
         let mut writer =
-            ArchiveWriter::new(store, &req.snapshot_id, graphspace, graph, req.compression);
+            ArchiveWriter::new(store, &req.snapshot_id, graphspace, graph, req.compression)
+                .with_format(req.layout);
 
         if req.include_schema {
             let schema = self.client.schema().snapshot().await?;

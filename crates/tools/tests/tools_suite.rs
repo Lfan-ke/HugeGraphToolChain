@@ -101,6 +101,7 @@ async fn backup_restore_and_doctor_unlock_loading() {
             include_schema: true,
             include_vertices: true,
             include_edges: true,
+            layout: Default::default(),
         })
         .await
         .unwrap();

@@ -126,4 +126,34 @@ fn cancelled_error_is_not_retryable_and_zstd_roundtrips() {
         assert_eq!(restored, b"zstd-payload");
         assert!(CompressionCodec::Zstd.decompress(b"bad-zstd").is_err());
     }
+
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(2),
+    };
+    let attempts = AtomicUsize::new(0);
+    let ok = futures::executor::block_on(policy.run(
+        async |_| {
+            let n = attempts.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Err(Error::new(ErrorKind::RateLimited, "429"))
+            } else {
+                Ok("ok")
+            }
+        },
+        async |_| {},
+    ))
+    .unwrap();
+    assert_eq!(ok, "ok");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+    let fp_dir = std::env::temp_dir().join(format!("ospp-common-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fp_dir);
+    let nested = fp_dir.join("sub").join("data.txt");
+    hugegraph_common::write_atomic(&nested, b"hello-atomic").unwrap();
+    hugegraph_common::write_atomic(&nested, b"hello-atomic-2").unwrap();
+    let fp = hugegraph_common::fingerprint_file(&nested).unwrap();
+    assert_eq!(fp, hugegraph_common::blake3_hex(b"hello-atomic-2"));
+    let _ = std::fs::remove_dir_all(&fp_dir);
 }

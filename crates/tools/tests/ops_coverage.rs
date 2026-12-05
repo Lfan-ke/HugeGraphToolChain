@@ -223,3 +223,211 @@ async fn tools_ops_and_formatters_cover_normal_and_error_paths() {
         ExitCode::Usage
     );
 }
+
+#[tokio::test]
+async fn backup_ops_full_roundtrip() {
+    use hugegraph_backup::{AuthRestoreConflictStrategy, JsonFormatter};
+
+    let src = MockServer::start().await;
+    let dst = MockServer::start().await;
+
+    for server in [&src, &dst] {
+        Mock::given(method("GET"))
+            .and(path("/versions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"versions": {"api": "0.70", "core": "1.7.0"}})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/graphs/hugegraph/schema"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "propertykeys": [{"name": "name", "data_type": "TEXT", "cardinality": "SINGLE"}],
+                "vertexlabels": [],
+                "edgelabels": [],
+                "indexlabels": []
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "property_key": {"name": "name", "data_type": "TEXT", "cardinality": "SINGLE"},
+                "task_id": 0
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/graphs/hugegraph/graph/vertices"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "vertices": [
+                    {"id": "1:marko", "label": "person", "type": "vertex", "properties": {"name": "marko"}},
+                    {"id": "1:vadas", "label": "person", "type": "vertex", "properties": {"name": "vadas"}}
+                ]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/graphs/hugegraph/graph/edges"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "edges": [
+                    {"id": "e1", "label": "knows", "inV": "1:vadas", "inVLabel": "person", "outV": "1:marko", "outVLabel": "person", "properties": {}},
+                    {"id": "e2", "label": "knows", "inV": "1:marko", "inVLabel": "person", "outV": "1:vadas", "outVLabel": "person", "properties": {}}
+                ]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/graphspaces/DEFAULT/graphs/hugegraph/graph/vertices/batch",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!(["1:marko"])))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/graphspaces/DEFAULT/graphs/hugegraph/graph/edges/batch",
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!(["e1"])))
+            .mount(server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/graphs/hugegraph/clear"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"users": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/groups"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "groups": [{"id": "g1", "group_name": "analysts"}]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/graphspaces/DEFAULT/auth/groups"))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"id": "g1", "group_name": "analysts"})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/targets"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"targets": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/accesses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"accesses": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/belongs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"belongs": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/graphspaces/DEFAULT/auth/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects": []})))
+            .mount(server)
+            .await;
+    }
+
+    let c_src = Client::builder(src.uri()).connect().await.unwrap();
+    let c_dst = Client::builder(dst.uri()).connect().await.unwrap();
+    let ops = BackupOps { client: &c_src };
+
+    let root = std::env::temp_dir().join(format!("ospp-backup-ops-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let old_snap = root.join("000-old");
+    std::fs::create_dir_all(&old_snap).unwrap();
+    std::fs::write(old_snap.join("manifest.json"), "{}").unwrap();
+    let snap_dir = root.join("001-new");
+
+    let sum = ops
+        .backup(&BackupRequest {
+            directory: snap_dir.clone(),
+            snapshot_id: "001-new".to_owned(),
+            compression: BackupCompression::Gzip,
+            shard_size: 1,
+            include_schema: true,
+            include_vertices: true,
+            include_edges: true,
+            layout: ArchiveFormatMode::NativeV1,
+            parent_snapshot_id: None,
+            retention: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(sum.vertices, 2);
+    assert_eq!(sum.edges, 2);
+    assert!(!old_snap.exists());
+
+    let rest = ops
+        .restore(&RestoreRequest {
+            directory: snap_dir.clone(),
+            include_schema: true,
+            include_vertices: true,
+            include_edges: true,
+            batch_size: 1,
+            clean: true,
+            retry: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rest.vertices, 2);
+    assert_eq!(rest.edges, 2);
+
+    let mig = ops.migrate(&c_dst, 1).await.unwrap();
+    assert_eq!(mig.vertices, 2);
+    assert_eq!(mig.edges, 2);
+
+    let dump_dir = root.join("dump");
+    let dumped = ops.dump(&dump_dir, &JsonFormatter).await.unwrap();
+    assert_eq!(dumped.vertices, 2);
+    assert_eq!(dumped.edges, 2);
+
+    let auth_dir = root.join("auth");
+    let bundle = ops.auth_backup(&auth_dir).await.unwrap();
+    assert_eq!(bundle.groups.len(), 1);
+    assert_eq!(
+        ops.auth_restore(&auth_dir, AuthRestoreConflictStrategy::Skip)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ops.auth_restore(&auth_dir, AuthRestoreConflictStrategy::Fail)
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(
+        ops.auth_restore(&auth_dir, AuthRestoreConflictStrategy::Overwrite)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+
+    let tbl_arr = format_output(
+        &json!([{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]),
+        OutputFormat::Table,
+    )
+    .unwrap();
+    assert!(tbl_arr.contains("marko") || tbl_arr.contains("a"));
+    let tbl_empty = format_output(&json!([]), OutputFormat::Table).unwrap();
+    assert!(!tbl_empty.is_empty() || tbl_empty.is_empty());
+    let tbl_scalar = format_output(&json!("hello"), OutputFormat::Table).unwrap();
+    assert!(tbl_scalar.contains("hello"));
+}

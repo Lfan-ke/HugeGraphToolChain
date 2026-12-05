@@ -375,3 +375,173 @@ fn ca_cert_path_rejects_missing_file_cleanly() {
         .unwrap_err();
     assert!(!err.to_string().is_empty());
 }
+
+#[tokio::test]
+async fn remaining_traverser_endpoints_roundtrip() {
+    let server = MockServer::start().await;
+    for (suffix, body) in [
+        (
+            "weightedshortestpath",
+            json!({"path": ["1:a", "1:b"], "weight": 1.0}),
+        ),
+        ("singlesourceshortestpath", json!({"paths": {}})),
+        ("multinodeshortestpath", json!({"paths": []})),
+        ("customizedpaths", json!({"paths": []})),
+        ("templatepaths", json!({"paths": []})),
+        ("customizedcrosspoints", json!({"crosspoints": []})),
+        ("rays", json!({"paths": []})),
+        ("jaccardsimilarity", json!({"jaccard_similarity": 0.5})),
+        ("jaccardsimilar", json!({"1:b": 0.5})),
+        ("adamicadar", json!({"adamic_adar": 0.4})),
+        ("resourceallocation", json!({"resource_allocation": 0.3})),
+        ("personalrank", json!({"1:b": 0.8})),
+        ("neighborrank", json!({"ranks": []})),
+        ("fusiformsimilarity", json!({"similars": {}})),
+        ("vertices", json!({"vertices": []})),
+        ("edges", json!({"edges": []})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/graphspaces/DEFAULT/graphs/hugegraph/traversers/{suffix}"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+    }
+
+    let client = Client::builder(server.uri())
+        .profile(RouteProfile::GraphSpace)
+        .graphspace("DEFAULT")
+        .build()
+        .unwrap();
+    let t = client.traverser();
+
+    t.weighted_shortest_path(
+        &serde_json::from_value(json!({
+            "source": "1:a", "target": "1:b", "weight": "w"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.single_source_shortest_path(
+        &serde_json::from_value(json!({
+            "source": "1:a", "weight": "w"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.multi_node_shortest_path(
+        &serde_json::from_value(json!({
+            "vertices": ["1:a", "1:b"], "step": {}, "max_depth": 2
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.customized_paths(
+        &serde_json::from_value(json!({
+            "sources": {}, "steps": []
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.template_paths(
+        &serde_json::from_value(json!({
+            "sources": {}, "targets": {}, "steps": []
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.customized_crosspoints(
+        &serde_json::from_value(json!({
+            "sources": {}, "path_patterns": []
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.rays(
+        &serde_json::from_value(json!({
+            "source": "1:a", "max_depth": 2
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.jaccard_similarity(
+        &serde_json::from_value(json!({
+            "vertex": "1:a", "other": "1:b"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.jaccard_similar(
+        &serde_json::from_value(json!({
+            "vertex": "1:a", "step": {}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.adamic_adar(
+        &serde_json::from_value(json!({
+            "vertex": "1:a", "other": "1:b"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.resource_allocation(
+        &serde_json::from_value(json!({
+            "vertex": "1:a", "other": "1:b"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.personal_rank(
+        &serde_json::from_value(json!({
+            "source": "1:a", "label": "knows", "alpha": 0.85, "max_depth": 3
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.neighbor_rank(
+        &serde_json::from_value(json!({
+            "source": "1:a", "steps": [], "alpha": 0.85
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.fusiform_similarity(
+        &serde_json::from_value(json!({
+            "sources": {}, "min_neighbors": 1, "alpha": 0.5, "min_similars": 1
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.vertices_by_ids(
+        &serde_json::from_value(json!({
+            "ids": ["1:a"]
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    t.edges_by_ids(
+        &serde_json::from_value(json!({
+            "ids": ["e1"]
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+}

@@ -92,3 +92,129 @@ async fn object_store_archive_writes_lists_reads_and_streams() {
         .unwrap();
     assert_eq!(streamed, b"{\"ok\":true}");
 }
+
+#[test]
+fn dump_formatters_write_json_jsonl_and_kg_records() {
+    use std::collections::BTreeMap;
+
+    use hugegraph_backup::{DumpFormatter, JsonFormatter, JsonlFormatter, KgDumpFormatter};
+    use hugegraph_model::{Edge, EdgeId, Vertex, VertexId};
+
+    let vertices = vec![Vertex {
+        id: VertexId::String("1:marko".to_owned()),
+        label: "person".to_owned(),
+        properties: BTreeMap::from([("name".to_owned(), serde_json::json!("marko"))]),
+    }];
+    let edges = vec![Edge {
+        id: EdgeId::new("e1"),
+        label: "knows".to_owned(),
+        in_v: VertexId::String("1:vadas".to_owned()),
+        in_v_label: "person".to_owned(),
+        out_v: VertexId::String("1:marko".to_owned()),
+        out_v_label: "person".to_owned(),
+        properties: BTreeMap::new(),
+    }];
+
+    for fmt in [
+        &JsonFormatter as &dyn DumpFormatter,
+        &JsonlFormatter,
+        &KgDumpFormatter,
+    ] {
+        let v_bytes = fmt.format_vertices(&vertices).unwrap();
+        let e_bytes = fmt.format_edges(&edges).unwrap();
+        assert!(!v_bytes.is_empty());
+        assert!(!e_bytes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn legacy_java_writer_and_incremental_chain_roundtrip() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use hugegraph_backup::{
+        ArchiveFormatMode, ArchiveReader, ArchiveStore, ArchiveWriter, BackupCompression,
+        LocalArchiveStore, resolve_snapshot_chain,
+    };
+    use hugegraph_model::{Edge, EdgeId, PropertyKey, SchemaSnapshot, Vertex, VertexId};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let s1: Arc<dyn ArchiveStore> = Arc::new(LocalArchiveStore::new(tmp.path().join("s1")));
+    let s2: Arc<dyn ArchiveStore> = Arc::new(LocalArchiveStore::new(tmp.path().join("s2")));
+
+    let mut w1 = ArchiveWriter::new(
+        Arc::clone(&s1),
+        "s1",
+        "DEFAULT",
+        "hugegraph",
+        BackupCompression::Gzip,
+    )
+    .with_format(ArchiveFormatMode::LegacyJava);
+    let pk: PropertyKey = serde_json::from_value(serde_json::json!({
+        "name": "name",
+        "data_type": "TEXT",
+        "cardinality": "SINGLE"
+    }))
+    .unwrap();
+    w1.write_schema(&SchemaSnapshot {
+        propertykeys: vec![pk],
+        vertexlabels: vec![],
+        edgelabels: vec![],
+        indexlabels: vec![],
+    })
+    .await
+    .unwrap();
+    let v = Vertex {
+        id: VertexId::String("1:marko".to_owned()),
+        label: "person".to_owned(),
+        properties: BTreeMap::from([("name".to_owned(), serde_json::json!("marko"))]),
+    };
+    let e = Edge {
+        id: EdgeId::new("e1"),
+        label: "knows".to_owned(),
+        in_v: VertexId::String("1:vadas".to_owned()),
+        in_v_label: "person".to_owned(),
+        out_v: VertexId::String("1:marko".to_owned()),
+        out_v_label: "person".to_owned(),
+        properties: BTreeMap::new(),
+    };
+    w1.write_vertex_shard(0, std::slice::from_ref(&v))
+        .await
+        .unwrap();
+    w1.write_edge_shard(0, std::slice::from_ref(&e))
+        .await
+        .unwrap();
+    w1.commit().await.unwrap();
+
+    let r1 = ArchiveReader::open(Arc::clone(&s1)).await.unwrap();
+    assert_eq!(r1.read_schema().await.unwrap().propertykeys.len(), 1);
+    assert_eq!(r1.read_vertices().await.unwrap().len(), 1);
+    assert_eq!(r1.read_edges().await.unwrap().len(), 1);
+
+    let mut w2 = ArchiveWriter::new(
+        Arc::clone(&s2),
+        "s2",
+        "DEFAULT",
+        "hugegraph",
+        BackupCompression::None,
+    )
+    .with_parent_snapshot("s1");
+    w2.write_vertex_shard(0, &[v]).await.unwrap();
+    w2.commit().await.unwrap();
+
+    let chain = resolve_snapshot_chain(&[Arc::clone(&s1), s2])
+        .await
+        .unwrap();
+    assert_eq!(chain.len(), 2);
+
+    let all_parts = s1.list_parts(None).await.unwrap();
+    assert!(!all_parts.is_empty());
+    let first = &all_parts[0];
+    assert!(s1.exists(first).await.unwrap());
+    let mut rd = s1.open_reader(first).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut rd, &mut raw)
+        .await
+        .unwrap();
+    assert!(!raw.is_empty());
+}

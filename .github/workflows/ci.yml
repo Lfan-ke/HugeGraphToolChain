@@ -402,7 +402,7 @@ jobs:
       - run: bash tests/difftest/ci-guard.sh cargo llvm-cov --no-report -p hugegraph --features cli --test cli_commands -- --test-threads=1
         env:
           HUGEGRAPH_URL: http://127.0.0.1:8080
-      - run: cargo llvm-cov report --summary-only --fail-under-lines 58
+      - run: cargo llvm-cov report --summary-only --fail-under-lines 80
 
   upstream:
     name: upstream suite (whole)

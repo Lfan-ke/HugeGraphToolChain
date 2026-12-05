@@ -83,4 +83,77 @@ fn wire_assertion_rejects_mismatched_method_and_escapes_matrix_cells() {
     }]);
     assert!(md.contains("a\\|b"));
     assert!(md.contains("line1 line2"));
+
+    let md2 = render_parity_matrix(&[ParityRow {
+        capability: "fail".to_owned(),
+        upstream_ref: "r".to_owned(),
+        rust_target: "t".to_owned(),
+        status: ParityStatus::Fail,
+        notes: "".to_owned(),
+    }]);
+    assert!(md2.contains("FAIL"));
+
+    let fpath = std::env::temp_dir().join(format!("ospp-difft-fix-{}.json", std::process::id()));
+    std::fs::write(
+        &fpath,
+        json!({"name": "n", "expected": {"k": "v"}}).to_string(),
+    )
+    .unwrap();
+    let loaded = Fixture::from_file(&fpath).unwrap();
+    assert!(loaded.diff_actual(&json!({"k": "v"})).is_empty());
+    let _ = std::fs::remove_file(&fpath);
+    assert!(Fixture::from_file(std::path::Path::new("/nonexistent-difft-file.json")).is_err());
+    assert!(Fixture::from_json_str("{bad", "bad").is_err());
+
+    let mut hdrs = BTreeMap::new();
+    hdrs.insert("content-type".to_owned(), "text/plain".to_owned());
+    let req2 = WireRequest {
+        method: Method::POST,
+        path_and_query: "/other".to_owned(),
+        headers: hdrs,
+        body: b"{\"a\":1}".to_vec(),
+    };
+    assert!(
+        assert_request_wire(
+            &req2,
+            &WireExpectation {
+                path_and_query: Some("/versions".to_owned()),
+                ..WireExpectation::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        assert_request_wire(
+            &req2,
+            &WireExpectation {
+                required_headers: BTreeMap::from([("x-missing".to_owned(), "1".to_owned())]),
+                ..WireExpectation::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        assert_request_wire(
+            &req2,
+            &WireExpectation {
+                required_headers: BTreeMap::from([(
+                    "content-type".to_owned(),
+                    "application/json".to_owned()
+                )]),
+                ..WireExpectation::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        assert_request_wire(
+            &req2,
+            &WireExpectation {
+                json_body: Some(json!({"a": 2})),
+                ..WireExpectation::default()
+            }
+        )
+        .is_err()
+    );
 }

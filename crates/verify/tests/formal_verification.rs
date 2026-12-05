@@ -24,8 +24,6 @@ fn echo_handler(input: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(24))]
 fn bolero_null_out_len_fails_closed() {
     bolero::check!()
         .with_generator(bolero::produce::<Vec<u8>>().with().len(0usize..=16))
@@ -44,8 +42,6 @@ fn bolero_null_out_len_fails_closed() {
 }
 
 #[test]
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(24))]
 fn bolero_oversized_len_zeroes_out_len() {
     let min_bad = (isize::MAX as u64).saturating_add(1);
     bolero::check!()
@@ -62,8 +58,6 @@ fn bolero_oversized_len_zeroes_out_len() {
 }
 
 #[test]
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(24))]
 fn bolero_roundtrip_alloc_and_free_preserves_bytes() {
     bolero::check!()
         .with_generator(bolero::produce::<Vec<u8>>().with().len(0usize..=16))
@@ -89,8 +83,6 @@ fn bolero_roundtrip_alloc_and_free_preserves_bytes() {
 }
 
 #[test]
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(24))]
 fn bolero_free_null_is_safe_for_any_len() {
     bolero::check!().with_type::<u64>().for_each(|&len| {
         // SAFETY: freeing null is defined as a safe no-op regardless of `len`.

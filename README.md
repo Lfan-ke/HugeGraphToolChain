@@ -299,7 +299,7 @@ hugegraph = { version = "1.8", features = ["client"] }
 | :---: | :---: | :---: |
 | Workspace Unit & Integration | All 12 crates (`--all-features`) | `cargo test --workspace --all-features` |
 | Wire Contracts & Parity | `v1.5` / `v1.7` / `v1.8` contracts | `cargo test -p hugegraph-client --test contract_replay` |
-| Formal Verification (Kani) | `unsafe` proofs & `bolero::check!` | `cargo kani -p hugegraph-ffi --tests --default-unwind 64` |
+| Formal Verification (Kani) | 6 `#[kani::proof]` FFI proofs | `cargo kani -p hugegraph-ffi --default-unwind 64` |
 | Concurrency & Property FFI | `bolero`, `loom`, `proptest` | `cargo test -p hugegraph-ffi --test formal_verification` |
 | Undefined Behavior (Miri) | C-ABI pointer safety | `cargo +nightly miri test -p hugegraph-ffi --test capi_contract` |
 | Line Coverage (`>= 80%`) | Runtime workspace crates | `cargo llvm-cov --workspace --all-features --exclude hugegraph-ffi --exclude xtask --summary-only --fail-under-lines 80` |

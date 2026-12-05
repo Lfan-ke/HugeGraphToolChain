@@ -99,8 +99,12 @@ if [[ ${needs_bridge} -eq 1 ]]; then
     )
     for rel in "${jars[@]}"; do
         jar_name=$(basename "${rel}")
-        if [[ ! -f "${lib_dir}/${jar_name}" ]]; then
-            curl -sSL --retry 5 -o "${lib_dir}/${jar_name}" "${mvn_central}/${rel}"
+        jar_path="${lib_dir}/${jar_name}"
+        if [[ ! -f "${jar_path}" ]] || ! "${JAVA_HOME}/bin/jar" tf "${jar_path}" >/dev/null 2>&1; then
+            rm -f "${jar_path}" "${jar_path}.tmp"
+            curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 -o "${jar_path}.tmp" "${mvn_central}/${rel}"
+            "${JAVA_HOME}/bin/jar" tf "${jar_path}.tmp" >/dev/null
+            mv -f "${jar_path}.tmp" "${jar_path}"
         fi
     done
 

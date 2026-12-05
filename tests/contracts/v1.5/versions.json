@@ -1,0 +1,23 @@
+{
+  "id": "versions.get",
+  "profile": "legacy",
+  "upstream_ref": "VersionAPI#get",
+  "rust_target": "Client::version",
+  "request": {
+    "method": "GET",
+    "path": "/versions",
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "versions": {
+        "version": "1.5.0",
+        "core": "1.5.0",
+        "api": "0.65"
+      }
+    }
+  },
+  "ignored_paths": []
+}

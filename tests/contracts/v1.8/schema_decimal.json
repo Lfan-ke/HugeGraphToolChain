@@ -1,0 +1,33 @@
+{
+  "id": "schema.property_key.create_decimal",
+  "profile": "modern",
+  "upstream_ref": "PropertyKeyAPI#createDecimal",
+  "rust_target": "SchemaHandle::create_property_key",
+  "request": {
+    "method": "POST",
+    "path": "/v1/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "amount",
+      "data_type": "DECIMAL",
+      "cardinality": "SINGLE",
+      "aggregate_type": "NONE",
+      "write_type": "OLTP",
+      "user_data": {}
+    }
+  },
+  "response": {
+    "status": 202,
+    "body": {
+      "property_key": {
+        "name": "amount",
+        "data_type": "DECIMAL",
+        "cardinality": "SINGLE"
+      },
+      "task_id": 0
+    }
+  },
+  "ignored_paths": ["$.task_id"]
+}

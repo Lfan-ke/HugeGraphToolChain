@@ -1,0 +1,33 @@
+{
+  "id": "gremlin.execute",
+  "profile": "legacy",
+  "upstream_ref": "GremlinAPI#execute",
+  "rust_target": "GremlinHandle::execute_raw",
+  "request": {
+    "method": "POST",
+    "path": "/gremlin",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "gremlin": "g.V().count()",
+      "bindings": {},
+      "language": "gremlin-groovy",
+      "aliases": {}
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "requestId": "req-1",
+      "status": {
+        "code": 200,
+        "message": ""
+      },
+      "result": {
+        "data": [0]
+      }
+    }
+  },
+  "ignored_paths": ["$.requestId"]
+}

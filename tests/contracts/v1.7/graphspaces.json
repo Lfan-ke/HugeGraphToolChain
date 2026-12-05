@@ -1,0 +1,23 @@
+{
+  "id": "graphspaces.create",
+  "profile": "graphspace",
+  "upstream_ref": "GraphSpaceAPI#create",
+  "rust_target": "SpacesHandle::create",
+  "request": {
+    "method": "POST",
+    "path": "/graphspaces",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "demo"
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "name": "demo"
+    }
+  },
+  "ignored_paths": []
+}

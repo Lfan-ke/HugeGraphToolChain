@@ -1,0 +1,23 @@
+{
+  "id": "cypher.execute",
+  "profile": "graphspace",
+  "upstream_ref": "CypherAPI#execute",
+  "rust_target": "CypherHandle::execute",
+  "request": {
+    "method": "POST",
+    "path": "/graphspaces/DEFAULT/graphs/hugegraph/cypher",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "cypher": "MATCH (n) RETURN n LIMIT 1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": []
+    }
+  },
+  "ignored_paths": []
+}

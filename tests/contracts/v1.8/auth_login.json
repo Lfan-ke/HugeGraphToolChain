@@ -1,0 +1,24 @@
+{
+  "id": "auth.login",
+  "profile": "modern",
+  "upstream_ref": "LoginAPI#login",
+  "rust_target": "AuthHandle::login",
+  "request": {
+    "method": "POST",
+    "path": "/v1/graphspaces/DEFAULT/auth/login",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "user_name": "admin",
+      "user_password": "secret"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "token": "jwt-token"
+    }
+  },
+  "ignored_paths": ["$.token"]
+}

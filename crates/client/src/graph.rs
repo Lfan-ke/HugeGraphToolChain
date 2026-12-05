@@ -198,21 +198,22 @@ impl<'a> GraphHandle<'a> {
         mut filter: VertexQuery,
     ) -> Pin<Box<dyn Stream<Item = Result<Vertex>> + Send + 'a>> {
         let client = self.client;
+        let initial_page = filter.page.take().unwrap_or_default();
         Box::pin(
-            futures::stream::try_unfold((Some(filter.page.take()), false), move |state| {
+            futures::stream::try_unfold((Some(initial_page), false), move |state| {
                 let mut q = filter.clone();
                 async move {
                     let (next_page, done) = state;
                     if done {
                         return Ok(None);
                     }
-                    q.page = next_page.flatten();
+                    q.page = next_page;
                     let page = client.graph().list_vertices(&q).await?;
                     let next = page.page.clone();
                     let finished = next.is_none();
                     Ok(Some((
                         futures::stream::iter(page.items.into_iter().map(Ok)),
-                        (Some(next), finished),
+                        (next, finished),
                     )))
                 }
             })
@@ -307,21 +308,22 @@ impl<'a> GraphHandle<'a> {
         mut filter: EdgeQuery,
     ) -> Pin<Box<dyn Stream<Item = Result<Edge>> + Send + 'a>> {
         let client = self.client;
+        let initial_page = filter.page.take().unwrap_or_default();
         Box::pin(
-            futures::stream::try_unfold((Some(filter.page.take()), false), move |state| {
+            futures::stream::try_unfold((Some(initial_page), false), move |state| {
                 let mut q = filter.clone();
                 async move {
                     let (next_page, done) = state;
                     if done {
                         return Ok(None);
                     }
-                    q.page = next_page.flatten();
+                    q.page = next_page;
                     let page = client.graph().list_edges(&q).await?;
                     let next = page.page.clone();
                     let finished = next.is_none();
                     Ok(Some((
                         futures::stream::iter(page.items.into_iter().map(Ok)),
-                        (Some(next), finished),
+                        (next, finished),
                     )))
                 }
             })

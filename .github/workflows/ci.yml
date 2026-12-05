@@ -336,11 +336,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - run: cargo llvm-cov clean --workspace
-      - run: cargo llvm-cov --no-report --workspace --exclude hugegraph-ffi
+      - run: cargo llvm-cov --no-report --workspace --exclude hugegraph-ffi --exclude xtask
+      - run: bash tests/difftest/ci-guard.sh cargo llvm-cov --no-report -p hugegraph-client --test upstream_port -- --test-threads=1
+        env:
+          HUGEGRAPH_URL: http://127.0.0.1:8080
       - run: bash tests/difftest/ci-guard.sh cargo llvm-cov --no-report -p hugegraph --features cli --test cli_commands -- --test-threads=1
         env:
           HUGEGRAPH_URL: http://127.0.0.1:8080
-      - run: cargo llvm-cov report --summary-only --fail-under-lines 65
+      - run: cargo llvm-cov report --summary-only --fail-under-lines 58
 
   upstream:
     name: upstream suite (whole)

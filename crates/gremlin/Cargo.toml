@@ -29,9 +29,15 @@ homepage.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["graphson", "traversal", "transport"]
+graphson = ["dep:base64", "dep:phf"]
+traversal = ["graphson"]
+transport = []
+
 [dependencies]
-base64.workspace = true
-phf.workspace = true
+base64 = { workspace = true, optional = true }
+phf = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

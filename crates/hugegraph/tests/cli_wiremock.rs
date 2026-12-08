@@ -721,3 +721,75 @@ async fn cli_schema_apply_diff_server_groovy_and_json_progress() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn cli_load_partial_failure_returns_exit_code_6_and_writes_failures() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/versions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "versions": { "version": "1.7.0", "core": "1.7.0", "api": "0.70" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "propertykeys": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/graph/vertices/batch",
+        ))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "code": 400,
+            "message": "bad vertex"
+        })))
+        .mount(&server)
+        .await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("ospp-cli-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let csv_path = tmp_dir.join("bad.csv");
+    std::fs::write(&csv_path, "id,name\n1,bad_row\n").unwrap();
+    let load_toml = tmp_dir.join("load.toml");
+    let failure_path = tmp_dir.join("failures.jsonl");
+    std::fs::write(
+        &load_toml,
+        format!(
+            "[[sources]]\nid = 's1'\nkind = 'file'\npath = '{}'\nformat = 'csv'\n\n[[vertices]]\nsource = 's1'\nlabel = 'person'\nid_field = 'id'\n",
+            csv_path.to_string_lossy().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+
+    let uri = server.uri();
+    let cli = Cli::try_parse_from([
+        "hugegraph",
+        "--url",
+        &uri,
+        "--graphspace",
+        "DEFAULT",
+        "--format",
+        "json",
+        "load",
+        "--file",
+        load_toml.to_str().unwrap(),
+        "--failure-file",
+        failure_path.to_str().unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(run(cli).await, ExitCode::PartialFailure);
+    assert!(
+        std::fs::read_to_string(&failure_path)
+            .unwrap()
+            .contains("bad_row")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

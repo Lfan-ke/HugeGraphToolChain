@@ -101,6 +101,15 @@ impl<'a, T: Transport + ?Sized> Transport for &'a T {
     }
 }
 
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse>> + Send + use<'_, T> {
+        (**self).send(request)
+    }
+}
+
 impl<T: Transport + ?Sized> Transport for Arc<T> {
     fn send(
         &self,

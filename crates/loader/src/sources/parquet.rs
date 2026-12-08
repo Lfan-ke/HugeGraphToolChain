@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
@@ -22,10 +23,59 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType;
+use bytes::Bytes;
 use hugegraph_common::{Error, ErrorKind, Result, fingerprint_file};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
+use crate::decoder::{DecodeStatus, RecordDecoder, RowBuf};
 use crate::source::{BoxFuture, CursorPosition, InputSource, InputUnit, RecordRow, RowStream};
+
+#[derive(Debug, Clone, Default)]
+pub struct ParquetDecoder;
+
+impl ParquetDecoder {
+    pub fn decode_bytes(&self, bytes: &[u8]) -> Result<Vec<RowBuf<'static>>> {
+        let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::copy_from_slice(bytes))
+            .map_err(|e| Error::new(ErrorKind::Codec, format!("invalid parquet bytes: {e}")))?
+            .build()
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::Codec,
+                    format!("parquet reader build failed: {e}"),
+                )
+            })?;
+        let mut out = Vec::new();
+        for batch_res in reader {
+            let batch = batch_res
+                .map_err(|e| Error::new(ErrorKind::Codec, format!("parquet batch error: {e}")))?;
+            let schema = batch.schema();
+            for row_idx in 0..batch.num_rows() {
+                let mut row = RowBuf::default();
+                for (col_idx, field) in schema.fields().iter().enumerate() {
+                    if let Some(val) = cell_to_string(&batch, col_idx, row_idx) {
+                        row.push(Cow::Owned(field.name().clone()), Cow::Owned(val));
+                    }
+                }
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl RecordDecoder for ParquetDecoder {
+    fn decode_frame<'a>(&self, frame: &'a [u8], out: &mut RowBuf<'a>) -> Result<DecodeStatus> {
+        out.clear();
+        let rows = self.decode_bytes(frame)?;
+        let Some(first) = rows.into_iter().next() else {
+            return Ok(DecodeStatus::Skipped);
+        };
+        for (k, v) in first.into_fields() {
+            out.push(Cow::Owned(k), Cow::Owned(v));
+        }
+        Ok(DecodeStatus::Decoded)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ParquetSource {

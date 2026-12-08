@@ -20,21 +20,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
+use crate::error::GremlinError;
 use crate::model::{ResultSet, Value};
-
-#[derive(Debug, Error)]
-pub enum GremlinError {
-    #[error("gremlin server error ({code}): {message}")]
-    Server { code: i32, message: String },
-    #[error("gremlin transport error: {0}")]
-    Transport(String),
-    #[error("gremlin codec error: {0}")]
-    Codec(String),
-    #[error("invalid traversal: {0}")]
-    InvalidTraversal(String),
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GremlinRequest {
@@ -101,7 +89,7 @@ impl<T: GremlinTransport + ?Sized> GremlinTransport for Arc<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "graphson", feature = "traversal"))]
 mod tests {
     use proptest::prelude::*;
 

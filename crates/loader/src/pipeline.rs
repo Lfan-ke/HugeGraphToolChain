@@ -33,7 +33,9 @@ use crate::checkpoint::{
 };
 use crate::mapping::{EdgeMapping, LoadMapping, VertexMapping};
 use crate::sink::{GraphMutation, RestBatchSink, SinkBackend};
-use crate::source::{CursorPosition, InputSource, LocalFileSource, RecordRow};
+use crate::source::{
+    CursorPosition, InputSource, LocalFileSource, RecordRow, lookup_source_plugin,
+};
 use crate::transform::FieldTransform;
 
 #[derive(Debug, Clone)]
@@ -247,10 +249,7 @@ impl LoaderBuilder {
                     format!("vertex mapping references unknown source '{}'", vm.source),
                 ));
             };
-            let source: Box<dyn InputSource> = match self.custom_sources.remove(&vm.source) {
-                Some(s) => s,
-                None => Box::new(LocalFileSource::new(spec, self.config.max_record_bytes)),
-            };
+            let source = self.resolve_input_source(spec)?;
             let units = source.discover().await?;
             for unit in units {
                 let resume = ckpt.units.get(&unit.id).and_then(|u| {
@@ -358,10 +357,7 @@ impl LoaderBuilder {
                     format!("edge mapping references unknown source '{}'", em.source),
                 ));
             };
-            let source: Box<dyn InputSource> = match self.custom_sources.remove(&em.source) {
-                Some(s) => s,
-                None => Box::new(LocalFileSource::new(spec, self.config.max_record_bytes)),
-            };
+            let source = self.resolve_input_source(spec)?;
             let units = source.discover().await?;
             for unit in units {
                 let mut stream = source.open_rows(&unit, None).await?;
@@ -407,6 +403,35 @@ impl LoaderBuilder {
             fw.flush().await?;
         }
         Ok(report)
+    }
+
+    fn resolve_input_source(
+        &mut self,
+        spec: crate::mapping::SourceSpec,
+    ) -> Result<Box<dyn InputSource>> {
+        if let Some(custom) = self.custom_sources.remove(&spec.id) {
+            return Ok(custom);
+        }
+        match spec.kind.as_str() {
+            "file" => Ok(Box::new(LocalFileSource::new(
+                spec,
+                self.config.max_record_bytes,
+            ))),
+            #[cfg(feature = "parquet")]
+            "parquet" => Ok(Box::new(crate::sources::parquet::ParquetSource::new(
+                spec.id, spec.path,
+            ))),
+            other => {
+                if let Some(plugin) = lookup_source_plugin(other) {
+                    (plugin.factory)(spec)
+                } else {
+                    Err(Error::new(
+                        ErrorKind::Validation,
+                        format!("unknown input source kind '{other}'"),
+                    ))
+                }
+            }
+        }
     }
 }
 

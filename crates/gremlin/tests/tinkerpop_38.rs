@@ -15,10 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#![cfg(all(feature = "graphson", feature = "traversal", feature = "transport"))]
+
 use std::collections::BTreeMap;
 
 use gremlin::{
-    DT, GraphSonError, GraphSonLimits, GremlinError, P, Pick, Value, anon,
+    DT, GraphSonError, GraphSonLimits, GremlinError, P, Pick, Value, anon, decode_value,
     decode_value_with_limits, g,
 };
 use serde_json::{Value as JsonValue, json};
@@ -139,4 +141,43 @@ fn graphson_decode_enforces_depth_string_and_number_limits() {
         decode_value_with_limits(&json!(42), limits).unwrap(),
         Value::Int32(42)
     );
+}
+
+#[test]
+fn tinkerpop_38_by_validation_and_single_element_collection_semantics() {
+    let valid = g::V([]).values(&["name"]).by("age").unwrap();
+    let (s, _) = valid.to_script_with_bindings();
+    assert_eq!(s, "g.V().values('name').by('age')");
+
+    let by_sub = g::V([])
+        .values(&["name"])
+        .by_traversal(anon::values(&["age"]));
+    let (sub_s, _) = by_sub.to_script_with_bindings();
+    assert_eq!(sub_s, "g.V().values('name').by(__.values('age'))");
+
+    assert!(matches!(
+        g::V([]).values(&["name"]).by("").unwrap_err(),
+        GremlinError::InvalidTraversal(_)
+    ));
+    assert!(matches!(
+        g::V([]).values(&["name"]).by("   ").unwrap_err(),
+        GremlinError::InvalidTraversal(_)
+    ));
+
+    let single_list = decode_value(&json!({
+        "@type": "g:List",
+        "@value": ["only-one"]
+    }))
+    .unwrap();
+    assert_eq!(
+        single_list,
+        Value::List(vec![Value::String("only-one".to_owned())])
+    );
+
+    let single_set = decode_value(&json!({
+        "@type": "g:Set",
+        "@value": [42]
+    }))
+    .unwrap();
+    assert_eq!(single_set, Value::Set(vec![Value::Int32(42)]));
 }

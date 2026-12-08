@@ -464,7 +464,7 @@ pub enum SpaceSubcmd {
 
 pub async fn run(cli: Cli) -> ExitCode {
     match run_inner(cli).await {
-        Ok(()) => ExitCode::Ok,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             map_error_to_exit_code(&err)
@@ -505,9 +505,10 @@ fn parse_graph_mode(raw: &str) -> Result<GraphMode> {
     }
 }
 
-async fn run_inner(cli: Cli) -> Result<()> {
+async fn run_inner(cli: Cli) -> Result<ExitCode> {
     let fmt: OutputFormat = cli.format.into();
     let client = build_client(&cli).await?;
+    let mut exit_code = ExitCode::Ok;
 
     let out = match cli.command {
         RootCommand::Version => format_output(&client.version().await?, fmt)?,
@@ -832,8 +833,11 @@ async fn run_inner(cli: Cli) -> Result<()> {
             retry_failures,
             json_progress,
         } => {
-            let report = if let Some(fail_path) = retry_failures {
-                LoaderBuilder::retry_failures(&client, &fail_path, 500).await?
+            let (report, cancelled) = if let Some(fail_path) = retry_failures {
+                (
+                    LoaderBuilder::retry_failures(&client, &fail_path, 500).await?,
+                    false,
+                )
             } else {
                 let mapping = LoadMapping::from_file(&file)?;
                 let cancel = spawn_ctrl_c_cancel();
@@ -859,8 +863,14 @@ async fn run_inner(cli: Cli) -> Result<()> {
                         eprintln!("{line}");
                     }));
                 }
-                builder.run(cancel).await?
+                let report = builder.run(cancel.clone()).await?;
+                (report, cancel.is_cancelled())
             };
+            if cancelled {
+                exit_code = ExitCode::Interrupted;
+            } else if report.failures > 0 {
+                exit_code = ExitCode::PartialFailure;
+            }
             format_output(
                 &json!({
                     "vertices_loaded": report.vertices_loaded,
@@ -927,13 +937,12 @@ async fn run_inner(cli: Cli) -> Result<()> {
                     workers: threads.max(1),
                     ..LoaderConfig::default()
                 })
-                .run(cancel)
+                .run(cancel.clone())
                 .await?;
-            if report.failures > 0 {
-                return Err(Error::new(
-                    ErrorKind::Validation,
-                    format!("{} records failed to load", report.failures),
-                ));
+            if cancel.is_cancelled() {
+                exit_code = ExitCode::Interrupted;
+            } else if report.failures > 0 {
+                exit_code = ExitCode::PartialFailure;
             }
             format_output(
                 &json!({
@@ -946,16 +955,30 @@ async fn run_inner(cli: Cli) -> Result<()> {
         }
     };
     println!("{out}");
-    Ok(())
+    Ok(exit_code)
 }
 
 fn spawn_ctrl_c_cancel() -> CancellationToken {
     let token = CancellationToken::new();
     let child = token.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            child.cancel();
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            } else {
+                let _ = tokio::signal::ctrl_c().await;
+            }
         }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        child.cancel();
     });
     token
 }

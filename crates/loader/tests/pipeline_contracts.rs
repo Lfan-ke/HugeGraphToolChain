@@ -21,9 +21,11 @@ use std::sync::{Arc, Mutex};
 use hugegraph_client::Client;
 use hugegraph_common::{Error, ErrorKind, Result};
 use hugegraph_loader::{
-    BatchOutcome, BoxFuture, CsvDecoder, DecodeStatus, FileFormat, GraphMutation, JsonDecoder,
-    LoadMapping, LoaderBuilder, LoaderConfig, RecordDecoder, RecordRow, RowBuf, SinkBackend,
-    SourceSpec, TextDecoder, VertexMapping,
+    BatchOutcome, Blake3HashTransform, BoxFuture, CheckpointData, CheckpointStore,
+    ConditionalMapTransform, CsvDecoder, DateNormalizeTransform, DecodeStatus, FieldTransform,
+    FileCheckpointStore, FileFormat, GraphMutation, JsonDecoder, LoadMapping, LoaderBuilder,
+    LoaderConfig, RecordDecoder, RecordRow, RowBuf, SinkBackend, SourceSpec, TextDecoder,
+    VertexMapping, lookup_source_plugin,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -176,4 +178,80 @@ async fn loader_builder_supports_closure_transform_and_custom_sink_with_bisectio
     assert_eq!(recorded.len(), 2);
     let fail_text = std::fs::read_to_string(&failure_path).unwrap();
     assert!(fail_text.contains("POISON"));
+}
+
+#[tokio::test]
+async fn loader_builtin_transforms_plugin_lookup_and_keyed_checkpoint() {
+    let mut row = RecordRow {
+        unit_id: "u1".to_owned(),
+        line_number: 1,
+        byte_offset: 0,
+        raw: String::new(),
+        fields: std::collections::BTreeMap::from([
+            ("created".to_owned(), "2026/12/08 09:30:00".to_owned()),
+            ("role".to_owned(), "admin".to_owned()),
+            ("name".to_owned(), "alice".to_owned()),
+        ]),
+    };
+
+    DateNormalizeTransform {
+        field: "created".to_owned(),
+    }
+    .apply(&mut row)
+    .unwrap();
+    assert_eq!(row.fields["created"], "2026-12-08T09:30:00Z");
+
+    let mut bad_row = row.clone();
+    bad_row
+        .fields
+        .insert("created".to_owned(), "2026-13-40".to_owned());
+    assert!(
+        DateNormalizeTransform {
+            field: "created".to_owned(),
+        }
+        .apply(&mut bad_row)
+        .is_err()
+    );
+
+    ConditionalMapTransform {
+        condition_field: "role".to_owned(),
+        equals: "admin".to_owned(),
+        target_field: "tier".to_owned(),
+        value: "privileged".to_owned(),
+    }
+    .apply(&mut row)
+    .unwrap();
+    assert_eq!(row.fields["tier"], "privileged");
+
+    Blake3HashTransform {
+        source_fields: vec!["name".to_owned(), "role".to_owned()],
+        target_field: "digest".to_owned(),
+        separator: ":".to_owned(),
+    }
+    .apply(&mut row)
+    .unwrap();
+    assert_eq!(
+        row.fields["digest"],
+        hugegraph_common::blake3_hex(b"alice:admin")
+    );
+
+    assert!(lookup_source_plugin("nonexistent").is_none());
+    #[cfg(feature = "parquet")]
+    {
+        let dec = hugegraph_loader::ParquetDecoder;
+        let mut rbuf = RowBuf::default();
+        assert!(dec.decode_frame(b"not-parquet", &mut rbuf).is_err());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let ckpt_path = dir.path().join("ckpt.json");
+    let store = FileCheckpointStore::new(&ckpt_path);
+    assert!(store.load_key("job1").await.unwrap().is_none());
+    let mut data = CheckpointData::default();
+    data.units.insert("u1".to_owned(), Default::default());
+    store.save_atomic("job1", &data).await.unwrap();
+    assert_eq!(
+        store.load_key("job1").await.unwrap().unwrap().units.len(),
+        1
+    );
 }

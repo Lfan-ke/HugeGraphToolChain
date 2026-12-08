@@ -58,7 +58,7 @@ pub mod prelude {
     #[cfg(feature = "client")]
     pub use gremlin::{GremlinTransport, P, TextP, g};
     #[cfg(feature = "client")]
-    pub use hugegraph_client::{AuthConfig, Client, ClientBuilder, GraphSession};
+    pub use hugegraph_client::{Auth, AuthConfig, Client, ClientBuilder, GraphSession};
     #[cfg(feature = "macros")]
     pub use hugegraph_macros::{GraphEdge, GraphVertex};
 }

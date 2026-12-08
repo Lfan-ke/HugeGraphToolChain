@@ -118,6 +118,29 @@ async fn legacy_java_backup_directory_auto_detected_and_formatters_work() {
             .unwrap()
             .is_empty()
     );
+
+    let sample_edge = Edge {
+        id: EdgeId::new("e1"),
+        label: "knows".to_owned(),
+        out_v: VertexId::from("v1"),
+        in_v: VertexId::from("v2"),
+        out_v_label: "person".to_owned(),
+        in_v_label: "person".to_owned(),
+        properties: BTreeMap::new(),
+    };
+    for fmt in [
+        &JsonFormatter as &dyn DumpFormatter,
+        &JsonlFormatter as &dyn DumpFormatter,
+        &KgDumpFormatter as &dyn DumpFormatter,
+    ] {
+        let mut v_buf = Vec::new();
+        fmt.format_vertex(&vertices[0], &mut v_buf).unwrap();
+        assert!(!v_buf.is_empty());
+
+        let mut e_buf = Vec::new();
+        fmt.format_edge(&sample_edge, &mut e_buf).unwrap();
+        assert!(!e_buf.is_empty());
+    }
 }
 
 #[tokio::test]

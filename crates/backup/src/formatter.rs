@@ -22,6 +22,18 @@ use serde_json::json;
 pub trait DumpFormatter: Send + Sync + std::fmt::Debug {
     fn format_vertices(&self, vertices: &[Vertex]) -> Result<Vec<u8>>;
     fn format_edges(&self, edges: &[Edge]) -> Result<Vec<u8>>;
+
+    fn format_vertex(&self, vertex: &Vertex, out: &mut dyn std::io::Write) -> Result<()> {
+        let bytes = self.format_vertices(std::slice::from_ref(vertex))?;
+        out.write_all(&bytes)
+            .map_err(|e| Error::new(ErrorKind::Io, e.to_string()).with_source(e))
+    }
+
+    fn format_edge(&self, edge: &Edge, out: &mut dyn std::io::Write) -> Result<()> {
+        let bytes = self.format_edges(std::slice::from_ref(edge))?;
+        out.write_all(&bytes)
+            .map_err(|e| Error::new(ErrorKind::Io, e.to_string()).with_source(e))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]

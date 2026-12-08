@@ -34,8 +34,8 @@ use hugegraph_common::{Error, ErrorKind, Result, RetryPolicy, SecretString};
 use hugegraph_model::VersionInfo;
 use hugegraph_transport::{
     AuthProvider, BasicAuth, DynTransport, EndpointKind, HttpRequest, HttpTransport,
-    HttpTransportConfig, NoAuth, RequestObserver, RouteProfile, RouteResolver, ServerCapabilities,
-    TokenAuth, TokenLoginAuth, decode_json_checked,
+    HttpTransportConfig, NoAuth, OutboundPolicy, RequestObserver, RouteProfile, RouteResolver,
+    ServerCapabilities, TokenAuth, TokenLoginAuth, decode_json_checked,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -66,6 +66,28 @@ pub enum AuthConfig {
     },
 }
 
+pub type Auth = AuthConfig;
+
+impl AuthConfig {
+    pub fn basic(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self::Basic {
+            username: username.into(),
+            password: SecretString::new(password),
+        }
+    }
+
+    pub fn token(token: impl Into<String>) -> Self {
+        Self::Token(SecretString::new(token))
+    }
+
+    pub fn token_login(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self::TokenLogin {
+            username: username.into(),
+            password: SecretString::new(password),
+        }
+    }
+}
+
 pub struct ClientBuilder {
     base_url: String,
     graphspace: Option<String>,
@@ -77,6 +99,7 @@ pub struct ClientBuilder {
     ca_cert_pem: Option<Vec<u8>>,
     observer: Option<Arc<dyn RequestObserver>>,
     transport: Option<Arc<dyn DynTransport>>,
+    outbound_policy: OutboundPolicy,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -103,6 +126,7 @@ impl ClientBuilder {
             ca_cert_pem: None,
             observer: None,
             transport: None,
+            outbound_policy: OutboundPolicy::default(),
         }
     }
 
@@ -158,6 +182,11 @@ impl ClientBuilder {
 
     pub fn transport(mut self, transport: Arc<dyn DynTransport>) -> Self {
         self.transport = Some(transport);
+        self
+    }
+
+    pub fn outbound_policy(mut self, policy: OutboundPolicy) -> Self {
+        self.outbound_policy = policy;
         self
     }
 
@@ -220,6 +249,7 @@ impl ClientBuilder {
         cfg.timeout = self.timeout;
         cfg.retry = self.retry;
         cfg.ca_cert_pem = self.ca_cert_pem.clone();
+        cfg.outbound_policy = self.outbound_policy.clone();
 
         let auth: Arc<dyn AuthProvider> = match &self.auth {
             AuthConfig::None => Arc::new(NoAuth),

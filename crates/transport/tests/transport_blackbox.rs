@@ -22,8 +22,9 @@ use std::time::Duration;
 use http::{Method, StatusCode};
 use hugegraph_common::{ErrorKind, RetryPolicy, SecretString};
 use hugegraph_transport::{
-    BasicAuth, EndpointKind, HttpRequest, HttpResponse, HttpTransport, HttpTransportConfig,
-    RequestObserver, RouteProfile, RouteResolver, TokenAuth, Transport, decode_json_checked,
+    BasicAuth, DifftRecorder, EndpointKind, HttpRequest, HttpResponse, HttpTransport,
+    HttpTransportConfig, OutboundPolicy, RequestObserver, RouteProfile, RouteResolver, TokenAuth,
+    Transport, decode_json_checked,
 };
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
@@ -163,4 +164,61 @@ async fn basic_and_token_auth_retries_503_and_notifies_observer() {
             decode_json_checked::<serde_json::Value>(status, br#"{"message":"err"}"#).unwrap_err();
         assert_eq!(e.kind, expected);
     }
+}
+
+#[tokio::test]
+async fn ssrf_outbound_policy_difft_recorder_and_boxed_transport() {
+    let strict = OutboundPolicy::strict_public();
+    for blocked in [
+        "file:///etc/passwd",
+        "ftp://example.com/a",
+        "http://127.0.0.1:8080/versions",
+        "http://localhost:8080/versions",
+        "http://10.0.0.1:8080",
+        "http://172.16.0.5:8080",
+        "http://192.168.1.1:8080",
+        "http://169.254.169.254/latest/meta-data",
+        "http://100.64.0.1:8080",
+        "http://[::1]:8080",
+        "http://[fc00::1]:8080",
+        "http://[fe80::1]:8080",
+    ] {
+        let cfg = HttpTransportConfig::new(blocked).with_outbound_policy(strict.clone());
+        let err = HttpTransport::new(cfg).unwrap_err();
+        assert_eq!(
+            err.kind,
+            ErrorKind::Validation,
+            "expected block for {blocked}"
+        );
+    }
+
+    let ok_cfg =
+        HttpTransportConfig::new("https://8.8.8.8:8443").with_outbound_policy(strict.clone());
+    assert!(HttpTransport::new(ok_cfg).is_ok());
+
+    let allowlisted = strict.allow_host("127.0.0.1");
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/versions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+
+    let recorder = Arc::new(DifftRecorder::new());
+    let cfg = HttpTransportConfig::new(server.uri()).with_outbound_policy(allowlisted);
+    let boxed: Box<dyn hugegraph_transport::DynTransport> = Box::new(
+        HttpTransport::new(cfg)
+            .unwrap()
+            .with_observer(Arc::clone(&recorder) as Arc<dyn RequestObserver>),
+    );
+    let resp = boxed
+        .send_boxed(HttpRequest::new(Method::GET, "/versions"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status, StatusCode::OK);
+    let recorded = recorder.take();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].method, "GET");
+    assert_eq!(recorded[0].status, Some(200));
+    assert!(recorder.records().is_empty());
 }

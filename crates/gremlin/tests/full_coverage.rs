@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#![cfg(all(feature = "graphson", feature = "traversal", feature = "transport"))]
+
 use std::collections::BTreeMap;
 
 use gremlin::{

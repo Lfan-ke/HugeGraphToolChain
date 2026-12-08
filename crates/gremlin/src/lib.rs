@@ -15,11 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub mod error;
+#[cfg(feature = "graphson")]
 pub mod graphson;
 pub mod model;
+#[cfg(feature = "transport")]
 pub mod transport;
+#[cfg(feature = "traversal")]
 pub mod traversal;
 
+pub use error::GremlinError;
+#[cfg(feature = "graphson")]
 pub use graphson::{
     GraphSonError, GraphSonFormat, GraphSonLimits, decode_value, decode_value_with_limits,
     encode_value,
@@ -28,7 +34,9 @@ pub use model::{
     Edge, FromValue, Path, Property, ResponseEnvelope, ResponseStatus, ResultSet, Value, Vertex,
     VertexProperty,
 };
-pub use transport::{GremlinError, GremlinRequest, GremlinTransport};
+#[cfg(feature = "transport")]
+pub use transport::{GremlinRequest, GremlinTransport};
+#[cfg(feature = "traversal")]
 pub use traversal::{
     Any, Bytecode, DT, Direction, Element, Map, Merge, MergeEdgeBuilder, MergeVertexBuilder, P,
     Path as PathState, Pick, Predicate, Scalar, State, TextP, Traversal, TraversalState, anon, g,

@@ -70,6 +70,10 @@ impl<T: ?Sized + 'static> std::fmt::Debug for PluginDescriptor<T> {
 #[linkme::distributed_slice]
 pub static INPUT_SOURCE_PLUGINS: [PluginDescriptor<dyn InputSource>] = [..];
 
+pub fn lookup_source_plugin(kind: &str) -> Option<&'static PluginDescriptor<dyn InputSource>> {
+    INPUT_SOURCE_PLUGINS.iter().find(|p| p.name == kind)
+}
+
 pub trait InputSource: Send + Sync + std::fmt::Debug {
     fn discover(&self) -> BoxFuture<'_, Result<Vec<InputUnit>>>;
     fn open_rows<'a>(

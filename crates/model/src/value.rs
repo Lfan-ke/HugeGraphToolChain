@@ -66,6 +66,7 @@ pub enum WriteType {
     OlapCommon,
     OlapPk,
     OlapRange,
+    OlapSecondary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

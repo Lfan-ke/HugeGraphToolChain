@@ -95,3 +95,146 @@ impl FieldTransform for NullNormalizeTransform {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct DateNormalizeTransform {
+    pub field: String,
+}
+
+impl FieldTransform for DateNormalizeTransform {
+    fn apply(&self, row: &mut RecordRow) -> hugegraph_common::Result<()> {
+        if let Some(val) = row.fields.get_mut(&self.field) {
+            *val = normalize_iso_date(val)?;
+        }
+        Ok(())
+    }
+}
+
+fn normalize_iso_date(raw: &str) -> hugegraph_common::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(hugegraph_common::Error::new(
+            hugegraph_common::ErrorKind::Validation,
+            "empty date string",
+        ));
+    }
+    let normalized = trimmed.replace('/', "-");
+    let (date_part, time_part) = if let Some((d, t)) = normalized.split_once('T') {
+        (d, Some(t.trim_end_matches('Z')))
+    } else if let Some((d, t)) = normalized.split_once(' ') {
+        (d, Some(t.trim_end_matches('Z')))
+    } else {
+        (normalized.as_str(), None)
+    };
+    let mut d_parts = date_part.split('-');
+    let (Some(y_s), Some(m_s), Some(day_s), None) = (
+        d_parts.next(),
+        d_parts.next(),
+        d_parts.next(),
+        d_parts.next(),
+    ) else {
+        return Err(hugegraph_common::Error::new(
+            hugegraph_common::ErrorKind::Validation,
+            format!("invalid date format: '{raw}'"),
+        ));
+    };
+    let year: u32 = y_s.parse().map_err(|_| {
+        hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid year")
+    })?;
+    let month: u32 = m_s.parse().map_err(|_| {
+        hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid month")
+    })?;
+    let day: u32 = day_s.parse().map_err(|_| {
+        hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid day")
+    })?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Err(hugegraph_common::Error::new(
+            hugegraph_common::ErrorKind::Validation,
+            format!("date out of range: '{raw}'"),
+        ));
+    }
+    let (hour, min, sec) = if let Some(tp) = time_part {
+        let mut t_parts = tp.split(':');
+        let (Some(h_s), Some(mi_s), Some(s_s), None) = (
+            t_parts.next(),
+            t_parts.next(),
+            t_parts.next(),
+            t_parts.next(),
+        ) else {
+            return Err(hugegraph_common::Error::new(
+                hugegraph_common::ErrorKind::Validation,
+                format!("invalid time format: '{raw}'"),
+            ));
+        };
+        let s_clean = s_s.split('.').next().unwrap_or(s_s);
+        let h: u32 = h_s.parse().map_err(|_| {
+            hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid hour")
+        })?;
+        let mi: u32 = mi_s.parse().map_err(|_| {
+            hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid minute")
+        })?;
+        let s: u32 = s_clean.parse().map_err(|_| {
+            hugegraph_common::Error::new(hugegraph_common::ErrorKind::Validation, "invalid second")
+        })?;
+        if h > 23 || mi > 59 || s > 59 {
+            return Err(hugegraph_common::Error::new(
+                hugegraph_common::ErrorKind::Validation,
+                format!("time out of range: '{raw}'"),
+            ));
+        }
+        (h, mi, s)
+    } else {
+        (0, 0, 0)
+    };
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z"
+    ))
+}
+
+#[derive(Debug, Clone)]
+pub struct ConditionalMapTransform {
+    pub condition_field: String,
+    pub equals: String,
+    pub target_field: String,
+    pub value: String,
+}
+
+impl FieldTransform for ConditionalMapTransform {
+    fn apply(&self, row: &mut RecordRow) -> hugegraph_common::Result<()> {
+        if row
+            .fields
+            .get(&self.condition_field)
+            .is_some_and(|v| v == &self.equals)
+        {
+            row.fields
+                .insert(self.target_field.clone(), self.value.clone());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Blake3HashTransform {
+    pub source_fields: Vec<String>,
+    pub target_field: String,
+    pub separator: String,
+}
+
+impl FieldTransform for Blake3HashTransform {
+    fn apply(&self, row: &mut RecordRow) -> hugegraph_common::Result<()> {
+        let mut buf = String::new();
+        for (idx, field) in self.source_fields.iter().enumerate() {
+            if idx > 0 {
+                buf.push_str(&self.separator);
+            }
+            if let Some(val) = row.fields.get(field) {
+                buf.push_str(val);
+            }
+        }
+        row.fields.insert(
+            self.target_field.clone(),
+            hugegraph_common::blake3_hex(buf.as_bytes()),
+        );
+        Ok(())
+    }
+}

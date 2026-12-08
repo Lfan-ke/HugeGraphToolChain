@@ -40,8 +40,11 @@ pub use script::RhaiTransform;
 pub use sink::{BatchOutcome, GraphMutation, RestBatchSink, SinkBackend};
 pub use source::{
     BoxFuture, CursorPosition, INPUT_SOURCE_PLUGINS, InputSource, InputUnit, LocalFileSource,
-    PluginDescriptor, RecordRow, RowStream,
+    PluginDescriptor, RecordRow, RowStream, lookup_source_plugin,
 };
+#[cfg(feature = "parquet")]
+pub use sources::parquet::ParquetDecoder;
 pub use transform::{
-    FieldTransform, NullNormalizeTransform, RegexExtractTransform, TrimTransform, ValueMapTransform,
+    Blake3HashTransform, ConditionalMapTransform, DateNormalizeTransform, FieldTransform,
+    NullNormalizeTransform, RegexExtractTransform, TrimTransform, ValueMapTransform,
 };

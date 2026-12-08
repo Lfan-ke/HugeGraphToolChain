@@ -25,8 +25,8 @@ pub mod traits;
 
 pub use auth::{AuthProvider, BasicAuth, BoxFuture, NoAuth, TokenAuth, TokenLoginAuth};
 pub use envelope::{decode_json_checked, map_rest_error};
-pub use http::{HttpTransport, HttpTransportConfig};
-pub use observer::{NoopObserver, RequestObserver};
+pub use http::{HttpTransport, HttpTransportConfig, OutboundPolicy};
+pub use observer::{DifftRecorder, NoopObserver, RecordedExchange, RequestObserver};
 pub use routes::{EndpointKind, RouteProfile, RouteResolver, ServerCapabilities};
 pub use runtime::AsyncRuntime;
 #[cfg(feature = "runtime-tokio")]

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use http::Method;
-use hugegraph_common::Result;
+use hugegraph_common::{ErrorKind, Result};
 use hugegraph_model::schema::{
     EdgeLabel, IndexLabel, PropertyKey, SchemaDiff, SchemaSnapshot, SchemaSpec, VertexLabel,
     groovy::parse_groovy_schema,
@@ -337,5 +337,51 @@ impl<'a> SchemaHandle<'a> {
     pub async fn apply_groovy(&self, groovy: &str) -> Result<SchemaDiff> {
         let spec = parse_groovy_schema(groovy)?;
         self.apply(&spec).await
+    }
+
+    pub async fn ensure_property_key(&self, pk: &PropertyKey) -> Result<PropertyKey> {
+        match self.get_property_key(&pk.name).await {
+            Ok(existing) => Ok(existing),
+            Err(err) if err.kind == ErrorKind::NotFound => {
+                let _ = self.create_property_key(pk).await?;
+                match self.get_property_key(&pk.name).await {
+                    Ok(created) => Ok(created),
+                    Err(e) if e.kind == ErrorKind::NotFound => Ok(pk.clone()),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn ensure_vertex_label(&self, vl: &VertexLabel) -> Result<VertexLabel> {
+        match self.get_vertex_label(&vl.name).await {
+            Ok(existing) => Ok(existing),
+            Err(err) if err.kind == ErrorKind::NotFound => self.create_vertex_label(vl).await,
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn ensure_edge_label(&self, el: &EdgeLabel) -> Result<EdgeLabel> {
+        match self.get_edge_label(&el.name).await {
+            Ok(existing) => Ok(existing),
+            Err(err) if err.kind == ErrorKind::NotFound => self.create_edge_label(el).await,
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn ensure_index_label(&self, il: &IndexLabel) -> Result<IndexLabel> {
+        match self.get_index_label(&il.name).await {
+            Ok(existing) => Ok(existing),
+            Err(err) if err.kind == ErrorKind::NotFound => {
+                let _ = self.create_index_label(il).await?;
+                match self.get_index_label(&il.name).await {
+                    Ok(created) => Ok(created),
+                    Err(e) if e.kind == ErrorKind::NotFound => Ok(il.clone()),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 }

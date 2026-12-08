@@ -19,10 +19,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gremlin::GremlinRequest;
-use hugegraph_client::{Client, GraphSession, UserdataAction};
+use hugegraph_client::{Auth, Client, GraphSession, UserdataAction};
 use hugegraph_common::ErrorKind;
 use hugegraph_model::schema::IndexBaseType;
-use hugegraph_model::{CypherRequest, IndexLabel, IndexType};
+use hugegraph_model::{
+    AggregateType, Cardinality, CypherRequest, DataType, EdgeLabel, Frequency, IndexLabel,
+    IndexType, PropertyKey, VertexLabel, WriteType,
+};
+use hugegraph_transport::OutboundPolicy;
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -272,4 +276,158 @@ async fn schema_userdata_and_index_label_async_tasks_and_graph_session() {
     run_session_queries(&client).await;
     let arc_client = Arc::new(client);
     run_session_queries(&arc_client).await;
+}
+
+#[tokio::test]
+async fn write_type_olap_secondary_auth_constructors_ssrf_and_ensure_schema() {
+    let wt_json = serde_json::to_string(&WriteType::OlapSecondary).unwrap();
+    assert_eq!(wt_json, "\"OLAP_SECONDARY\"");
+    assert_eq!(
+        serde_json::from_str::<WriteType>(&wt_json).unwrap(),
+        WriteType::OlapSecondary
+    );
+
+    let _b = Auth::basic("u", "p");
+    let _t = Auth::token("tok");
+    let _tl = Auth::token_login("admin", "secret");
+
+    let err = Client::builder("http://127.0.0.1:8080")
+        .outbound_policy(OutboundPolicy::strict_public())
+        .auth(Auth::token_login("admin", "secret"))
+        .build()
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    let server = MockServer::start().await;
+    let client = connect_gs_client(&server).await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/propertykeys/age",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "age",
+            "data_type": "INT",
+            "cardinality": "SINGLE",
+            "aggregate_type": "NONE",
+            "write_type": "OLTP"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/vertexlabels/person",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "not found" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/vertexlabels",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "name": "person",
+            "id_strategy": "PRIMARY_KEY",
+            "primary_keys": ["name"],
+            "properties": ["name", "age"]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/edgelabels/knows",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "not found" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/edgelabels",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "name": "knows",
+            "source_label": "person",
+            "target_label": "person",
+            "frequency": "SINGLE"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/indexlabels/personByAge",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "not found" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/graphspaces/DEFAULT/graphs/hugegraph/schema/indexlabels",
+        ))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": 77 })))
+        .mount(&server)
+        .await;
+
+    let pk = PropertyKey {
+        name: "age".to_owned(),
+        data_type: DataType::Int,
+        cardinality: Cardinality::Single,
+        aggregate_type: AggregateType::None,
+        write_type: WriteType::Oltp,
+        user_data: BTreeMap::new(),
+    };
+    assert_eq!(
+        client.schema().ensure_property_key(&pk).await.unwrap().name,
+        "age"
+    );
+
+    let vl = VertexLabel {
+        name: "person".to_owned(),
+        id_strategy: hugegraph_model::IdStrategySpec::PrimaryKey {
+            primary_keys: vec!["name".to_owned()],
+        },
+        properties: vec!["name".to_owned(), "age".to_owned()],
+        nullable_keys: Vec::new(),
+        ttl: 0,
+        ttl_start_time: None,
+        enable_label_index: true,
+        user_data: BTreeMap::new(),
+    };
+    assert_eq!(
+        client.schema().ensure_vertex_label(&vl).await.unwrap().name,
+        "person"
+    );
+
+    let el = EdgeLabel {
+        name: "knows".to_owned(),
+        source_label: "person".to_owned(),
+        target_label: "person".to_owned(),
+        frequency: Frequency::Single,
+        properties: Vec::new(),
+        sort_keys: Vec::new(),
+        nullable_keys: Vec::new(),
+        ttl: 0,
+        ttl_start_time: None,
+        enable_label_index: true,
+        user_data: BTreeMap::new(),
+    };
+    assert_eq!(
+        client.schema().ensure_edge_label(&el).await.unwrap().name,
+        "knows"
+    );
+
+    let il = IndexLabel {
+        name: "personByAge".to_owned(),
+        base_type: IndexBaseType::VertexLabel,
+        base_value: "person".to_owned(),
+        index_type: IndexType::Range,
+        fields: vec!["age".to_owned()],
+        user_data: BTreeMap::new(),
+    };
+    assert_eq!(
+        client.schema().ensure_index_label(&il).await.unwrap().name,
+        "personByAge"
+    );
 }

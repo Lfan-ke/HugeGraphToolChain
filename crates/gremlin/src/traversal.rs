@@ -709,6 +709,19 @@ impl<S: State> Traversal<S> {
         self.push("asString", Vec::new())
     }
 
+    pub fn by(self, key: &str) -> Result<Traversal<S>, GremlinError> {
+        if key.trim().is_empty() {
+            return Err(GremlinError::InvalidTraversal(
+                "by() property key must not be empty".to_owned(),
+            ));
+        }
+        Ok(self.push("by", vec![Arg::Str(key.to_owned())]))
+    }
+
+    pub fn by_traversal<T: State>(self, sub: Traversal<T>) -> Traversal<S> {
+        self.push("by", vec![Arg::Sub(sub.steps)])
+    }
+
     pub fn path(self) -> Traversal<Path> {
         self.push("path", Vec::new())
     }

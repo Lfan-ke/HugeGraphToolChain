@@ -16,6 +16,7 @@
 // under the License.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,12 +30,117 @@ use crate::observer::{NoopObserver, RequestObserver};
 use crate::runtime::{AsyncRuntime, TokioRuntime};
 use crate::traits::{HttpRequest, HttpResponse, Transport};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundPolicy {
+    pub allow_private_networks: bool,
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for OutboundPolicy {
+    fn default() -> Self {
+        Self::allow_private()
+    }
+}
+
+impl OutboundPolicy {
+    pub fn allow_private() -> Self {
+        Self {
+            allow_private_networks: true,
+            allowed_hosts: Vec::new(),
+        }
+    }
+
+    pub fn strict_public() -> Self {
+        Self {
+            allow_private_networks: false,
+            allowed_hosts: Vec::new(),
+        }
+    }
+
+    pub fn allow_host(mut self, host: impl Into<String>) -> Self {
+        self.allowed_hosts.push(host.into().to_ascii_lowercase());
+        self
+    }
+
+    pub fn check_url(&self, url: &Url) -> Result<()> {
+        let scheme = url.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(Error::new(
+                ErrorKind::Validation,
+                format!("unsupported outbound URL scheme '{scheme}'"),
+            ));
+        }
+        let Some(host) = url.host_str() else {
+            return Err(Error::new(
+                ErrorKind::Validation,
+                "outbound URL missing host",
+            ));
+        };
+        if self.allow_private_networks {
+            return Ok(());
+        }
+        let host_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        if self
+            .allowed_hosts
+            .iter()
+            .any(|allowed| allowed == &host_lower)
+        {
+            return Ok(());
+        }
+        if host_lower == "localhost" || host_lower.ends_with(".localhost") {
+            return Err(Error::new(
+                ErrorKind::Validation,
+                format!("outbound SSRF policy blocked loopback host '{host}'"),
+            ));
+        }
+        if let Ok(ip) = host_lower.parse::<IpAddr>()
+            && is_restricted_ip(ip)
+        {
+            return Err(Error::new(
+                ErrorKind::Validation,
+                format!("outbound SSRF policy blocked restricted IP '{ip}'"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_restricted_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_restricted_ipv4(v4),
+        IpAddr::V6(v6) => is_restricted_ipv6(v6),
+    }
+}
+
+fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+}
+
+fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_restricted_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpTransportConfig {
     pub base_url: String,
     pub timeout: Duration,
     pub retry: RetryPolicy,
     pub ca_cert_pem: Option<Vec<u8>>,
+    pub outbound_policy: OutboundPolicy,
 }
 
 impl HttpTransportConfig {
@@ -44,7 +150,13 @@ impl HttpTransportConfig {
             timeout: Duration::from_secs(30),
             retry: RetryPolicy::default(),
             ca_cert_pem: None,
+            outbound_policy: OutboundPolicy::default(),
         }
+    }
+
+    pub fn with_outbound_policy(mut self, policy: OutboundPolicy) -> Self {
+        self.outbound_policy = policy;
+        self
     }
 }
 
@@ -56,6 +168,7 @@ pub struct HttpTransport {
     auth: Arc<dyn AuthProvider>,
     observer: Arc<dyn RequestObserver>,
     runtime: Arc<dyn AsyncRuntime>,
+    outbound_policy: OutboundPolicy,
 }
 
 impl std::fmt::Debug for dyn AsyncRuntime {
@@ -66,6 +179,13 @@ impl std::fmt::Debug for dyn AsyncRuntime {
 
 impl HttpTransport {
     pub fn new(config: HttpTransportConfig) -> Result<Self> {
+        let base_trimmed = config.base_url.trim_end_matches('/').to_owned();
+        let parsed_base = Url::parse(&base_trimmed).map_err(|e| {
+            Error::new(ErrorKind::Validation, format!("invalid base URL: {e}"))
+                .with_value(&base_trimmed)
+                .with_source(e)
+        })?;
+        config.outbound_policy.check_url(&parsed_base)?;
         let mut builder = reqwest::Client::builder()
             .timeout(config.timeout)
             .gzip(true);
@@ -88,11 +208,12 @@ impl HttpTransport {
         })?;
         Ok(Self {
             client,
-            base_url: config.base_url.trim_end_matches('/').to_owned(),
+            base_url: base_trimmed,
             retry: config.retry,
             auth: Arc::new(NoAuth),
             observer: Arc::new(NoopObserver),
             runtime: Arc::new(TokioRuntime),
+            outbound_policy: config.outbound_policy,
         })
     }
 
@@ -119,6 +240,7 @@ impl HttpTransport {
                 pairs.append_pair(k, v);
             }
         }
+        self.outbound_policy.check_url(&url)?;
         Ok(url)
     }
 

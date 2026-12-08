@@ -55,6 +55,25 @@ impl Default for CheckpointData {
 pub trait CheckpointStore: Send + Sync + std::fmt::Debug {
     fn load(&self) -> BoxFuture<'_, Result<CheckpointData>>;
     fn save<'a>(&'a self, data: &'a CheckpointData) -> BoxFuture<'a, Result<()>>;
+
+    fn load_key<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<CheckpointData>>> {
+        Box::pin(async move {
+            let data = self.load().await?;
+            if data.units.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(data))
+            }
+        })
+    }
+
+    fn save_atomic<'a>(
+        &'a self,
+        _key: &'a str,
+        state: &'a CheckpointData,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.save(state)
+    }
 }
 
 #[derive(Debug, Clone)]

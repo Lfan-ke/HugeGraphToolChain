@@ -62,6 +62,10 @@ impl OutboundPolicy {
         self
     }
 
+    pub fn is_restricted_ip(ip: IpAddr) -> bool {
+        is_restricted_ip(ip)
+    }
+
     pub fn check_url(&self, url: &Url) -> Result<()> {
         let scheme = url.scheme();
         if scheme != "http" && scheme != "https" {
@@ -119,6 +123,8 @@ fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_multicast()
+        || o[0] == 0
+        || o[0] >= 224
         || (o[0] == 100 && (64..=127).contains(&o[1]))
 }
 

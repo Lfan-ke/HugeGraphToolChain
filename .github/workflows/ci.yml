@@ -103,6 +103,33 @@ jobs:
           cargo kani setup
       - run: cargo kani -p hugegraph-ffi --default-unwind 64
 
+  verus:
+    name: verus (deductive verification)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          components: rustc-dev, llvm-tools
+      - uses: actions/cache@v4
+        id: verus-cache
+        with:
+          path: ~/.verus/0.2026.12.06.d8ac11a
+          key: verus-0.2026.12.06.d8ac11a-linux-x64
+      - if: steps.verus-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.verus/0.2026.12.06.d8ac11a
+          curl -fsSL --retry 5 \
+            https://github.com/verus-lang/verus/releases/download/release/0.2026.12.06.d8ac11a/verus-0.2026.12.06.d8ac11a-x86-linux.zip \
+            -o /tmp/verus.zip
+          echo "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e  /tmp/verus.zip" | sha256sum -c -
+          unzip -qo /tmp/verus.zip -d ~/.verus/0.2026.12.06.d8ac11a
+          rm -f /tmp/verus.zip
+      - run: |
+          ln -sfn "$(rustc +1.100 --print sysroot)" ~/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu
+          ~/.verus/0.2026.12.06.d8ac11a/verus-x86-linux/verus crates/verify/verus/invariants.rs
+
   loader-sources:
     name: loader sources (postgres)
     runs-on: ubuntu-26.04

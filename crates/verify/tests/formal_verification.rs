@@ -129,6 +129,49 @@ fn loom_concurrent_ffi_buffer_handoff_frees_once() {
 }
 
 #[cfg(not(kani))]
+#[test]
+fn loom_singleflight_token_refresh_executes_login_once() {
+    use loom::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use loom::sync::{Arc, Mutex};
+    use loom::thread;
+
+    loom::model(|| {
+        let token_epoch = Arc::new(AtomicU64::new(0));
+        let refresh_lock = Arc::new(Mutex::new(()));
+        let login_calls = Arc::new(AtomicUsize::new(0));
+
+        let spawn_caller =
+            |epoch: Arc<AtomicU64>, lock: Arc<Mutex<()>>, calls: Arc<AtomicUsize>| {
+                thread::spawn(move || {
+                    let seen = epoch.load(Ordering::Acquire);
+                    if seen == 0 {
+                        let _guard = lock.lock().unwrap();
+                        if epoch.load(Ordering::Acquire) == 0 {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            epoch.store(1, Ordering::Release);
+                        }
+                    }
+                    assert_eq!(epoch.load(Ordering::Acquire), 1);
+                })
+            };
+
+        let t1 = spawn_caller(
+            Arc::clone(&token_epoch),
+            Arc::clone(&refresh_lock),
+            Arc::clone(&login_calls),
+        );
+        let t2 = spawn_caller(
+            Arc::clone(&token_epoch),
+            Arc::clone(&refresh_lock),
+            Arc::clone(&login_calls),
+        );
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[cfg(not(kani))]
 proptest::proptest! {
     #[test]
     fn proptest_hg_call_never_panics_and_emits_json(bytes in proptest::collection::vec(proptest::arbitrary::any::<u8>(), 0..128)) {

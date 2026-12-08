@@ -331,6 +331,13 @@ fn verify_formal_verification_deps(root: &Path) -> Result<(), String> {
                 .to_owned(),
         );
     }
+
+    let verus_rs = root.join("crates/verify/verus/invariants.rs");
+    let verus_raw = fs::read_to_string(&verus_rs)
+        .map_err(|e| format!("failed to read {}: {e}", verus_rs.display()))?;
+    if !verus_raw.contains("verus!") {
+        return Err("crates/verify/verus/invariants.rs missing verus! proof module".to_owned());
+    }
     Ok(())
 }
 

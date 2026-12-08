@@ -68,13 +68,46 @@ pub fn decode_json_checked<T: DeserializeOwned>(status: StatusCode, body: &[u8])
         && let Some(code) = status_obj.get("code").and_then(JsonValue::as_i64)
         && code >= 400
     {
-        let msg = status_obj
+        let mut msg = status_obj
             .get("message")
             .and_then(JsonValue::as_str)
             .unwrap_or("gremlin/cypher execution failed")
             .to_owned();
+        if let Some(errors) = status_obj
+            .get("attributes")
+            .and_then(|a| a.get("errors"))
+            .and_then(JsonValue::as_array)
+            && !errors.is_empty()
+        {
+            let formatted: Vec<String> = errors
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let err_msg = obj.get("message").and_then(JsonValue::as_str)?;
+                    let err_code = obj.get("code").and_then(JsonValue::as_str);
+                    let hint = obj.get("hint").and_then(JsonValue::as_str);
+                    let mut out = match err_code {
+                        Some(c) => format!("[{c}] {err_msg}"),
+                        None => err_msg.to_owned(),
+                    };
+                    if let Some(h) = hint {
+                        out.push_str(&format!(" (hint: {h})"));
+                    }
+                    Some(out)
+                })
+                .collect();
+            if !formatted.is_empty() {
+                msg.push_str(": ");
+                msg.push_str(&formatted.join("; "));
+            }
+        }
         let code_i32 = i32::try_from(code).unwrap_or(500);
-        return Err(Error::new(ErrorKind::Server, msg)
+        let kind = if code == 400 {
+            ErrorKind::Validation
+        } else {
+            ErrorKind::Server
+        };
+        return Err(Error::new(kind, msg)
             .with_status(status.as_u16())
             .with_server_code(code_i32));
     }

@@ -73,6 +73,27 @@ static TYPE_TAGS: phf::Map<&'static str, GraphSonTag> = phf_map! {
     "g:Path" => GraphSonTag::Path,
 };
 
+pub const DEFAULT_MAX_NUMBER_LEN: usize = 10_000;
+pub const DEFAULT_MAX_STRING_LEN: usize = 20_000_000;
+pub const DEFAULT_MAX_DEPTH: usize = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSonLimits {
+    pub max_number_len: usize,
+    pub max_string_len: usize,
+    pub max_depth: usize,
+}
+
+impl Default for GraphSonLimits {
+    fn default() -> Self {
+        Self {
+            max_number_len: DEFAULT_MAX_NUMBER_LEN,
+            max_string_len: DEFAULT_MAX_STRING_LEN,
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum GraphSonError {
     #[error("missing @value field for GraphSON tag '{0}'")]
@@ -81,6 +102,12 @@ pub enum GraphSonError {
     InvalidValue { tag: String, detail: String },
     #[error("unsupported GraphSON tag '{0}'")]
     UnsupportedTag(String),
+    #[error("GraphSON {kind} limit exceeded (max {limit}, got {actual})")]
+    LimitExceeded {
+        kind: &'static str,
+        limit: usize,
+        actual: usize,
+    },
 }
 
 pub fn lookup_tag(type_name: &str) -> Option<GraphSonTag> {
@@ -312,10 +339,61 @@ fn encode_typed(value: &Value, format: GraphSonFormat) -> JsonValue {
 }
 
 pub fn decode_value(json: &JsonValue) -> Result<Value, GraphSonError> {
+    decode_value_with_limits(json, GraphSonLimits::default())
+}
+
+pub fn decode_value_with_limits(
+    json: &JsonValue,
+    limits: GraphSonLimits,
+) -> Result<Value, GraphSonError> {
+    decode_value_inner(json, 0, limits)
+}
+
+fn check_depth(depth: usize, limits: GraphSonLimits) -> Result<(), GraphSonError> {
+    if depth > limits.max_depth {
+        return Err(GraphSonError::LimitExceeded {
+            kind: "depth",
+            limit: limits.max_depth,
+            actual: depth,
+        });
+    }
+    Ok(())
+}
+
+fn check_string_len(len: usize, limits: GraphSonLimits) -> Result<(), GraphSonError> {
+    if len > limits.max_string_len {
+        return Err(GraphSonError::LimitExceeded {
+            kind: "string length",
+            limit: limits.max_string_len,
+            actual: len,
+        });
+    }
+    Ok(())
+}
+
+fn check_number_len(len: usize, limits: GraphSonLimits) -> Result<(), GraphSonError> {
+    if len > limits.max_number_len {
+        return Err(GraphSonError::LimitExceeded {
+            kind: "number length",
+            limit: limits.max_number_len,
+            actual: len,
+        });
+    }
+    Ok(())
+}
+
+fn decode_value_inner(
+    json: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
+) -> Result<Value, GraphSonError> {
+    check_depth(depth, limits)?;
     match json {
         JsonValue::Null => Ok(Value::Null),
         JsonValue::Bool(b) => Ok(Value::Bool(*b)),
         JsonValue::Number(n) => {
+            let rendered = n.to_string();
+            check_number_len(rendered.len(), limits)?;
             if let Some(i) = n.as_i64() {
                 if let Ok(i32_val) = i32::try_from(i) {
                     Ok(Value::Int32(i32_val))
@@ -327,35 +405,49 @@ pub fn decode_value(json: &JsonValue) -> Result<Value, GraphSonError> {
             } else {
                 Err(GraphSonError::InvalidValue {
                     tag: "number".to_owned(),
-                    detail: n.to_string(),
+                    detail: rendered,
                 })
             }
         }
-        JsonValue::String(s) => Ok(Value::String(s.clone())),
+        JsonValue::String(s) => {
+            check_string_len(s.len(), limits)?;
+            Ok(Value::String(s.clone()))
+        }
         JsonValue::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(decode_value(item)?);
+                out.push(decode_value_inner(item, depth + 1, limits)?);
             }
             Ok(Value::List(out))
         }
         JsonValue::Object(map) => {
             if let Some(JsonValue::String(tag)) = map.get("@type") {
+                check_string_len(tag.len(), limits)?;
                 let raw_val = map
                     .get("@value")
                     .ok_or_else(|| GraphSonError::MissingValue(tag.clone()))?;
-                return decode_tagged(tag, raw_val);
+                return decode_tagged(tag, raw_val, depth + 1, limits);
             }
             let mut entries = Vec::with_capacity(map.len());
             for (k, v) in map {
-                entries.push((Value::String(k.clone()), decode_value(v)?));
+                check_string_len(k.len(), limits)?;
+                entries.push((
+                    Value::String(k.clone()),
+                    decode_value_inner(v, depth + 1, limits)?,
+                ));
             }
             Ok(Value::Map(entries))
         }
     }
 }
 
-fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
+fn decode_tagged(
+    tag: &str,
+    val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
+) -> Result<Value, GraphSonError> {
+    check_depth(depth, limits)?;
     let kind = lookup_tag(tag).ok_or_else(|| GraphSonError::UnsupportedTag(tag.to_owned()))?;
     let err = |detail: String| GraphSonError::InvalidValue {
         tag: tag.to_owned(),
@@ -392,6 +484,7 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
             let s = val
                 .as_str()
                 .ok_or_else(|| err("expected base64 string".to_owned()))?;
+            check_string_len(s.len(), limits)?;
             let bytes = BASE64.decode(s).map_err(|e| err(e.to_string()))?;
             Ok(Value::Bytes(bytes))
         }
@@ -399,6 +492,7 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
             let s = val
                 .as_str()
                 .ok_or_else(|| err("expected uuid string".to_owned()))?;
+            check_string_len(s.len(), limits)?;
             Ok(Value::Uuid(s.to_owned()))
         }
         GraphSonTag::Date => {
@@ -413,6 +507,7 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
                 JsonValue::Number(n) => n.to_string(),
                 _ => return Err(err("expected decimal string or number".to_owned())),
             };
+            check_number_len(s.len(), limits)?;
             Ok(Value::Decimal(s))
         }
         GraphSonTag::List => {
@@ -421,7 +516,7 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
                 .ok_or_else(|| err("expected array".to_owned()))?;
             let items = arr
                 .iter()
-                .map(decode_value)
+                .map(|item| decode_value_inner(item, depth + 1, limits))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::List(items))
         }
@@ -431,7 +526,7 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
                 .ok_or_else(|| err("expected array".to_owned()))?;
             let items = arr
                 .iter()
-                .map(decode_value)
+                .map(|item| decode_value_inner(item, depth + 1, limits))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Set(items))
         }
@@ -444,38 +539,50 @@ fn decode_tagged(tag: &str, val: &JsonValue) -> Result<Value, GraphSonError> {
             }
             let mut entries = Vec::with_capacity(arr.len() / 2);
             for pair in arr.as_chunks::<2>().0 {
-                entries.push((decode_value(&pair[0])?, decode_value(&pair[1])?));
+                entries.push((
+                    decode_value_inner(&pair[0], depth + 1, limits)?,
+                    decode_value_inner(&pair[1], depth + 1, limits)?,
+                ));
             }
             Ok(Value::Map(entries))
         }
-        GraphSonTag::Vertex => decode_vertex(val, &err),
-        GraphSonTag::Edge => decode_edge(val, &err),
-        GraphSonTag::Property => decode_property(val, &err),
-        GraphSonTag::VertexProperty => decode_vertex_property(val, &err),
-        GraphSonTag::Path => decode_path(val, &err),
+        GraphSonTag::Vertex => decode_vertex(val, depth, limits, &err),
+        GraphSonTag::Edge => decode_edge(val, depth, limits, &err),
+        GraphSonTag::Property => decode_property(val, depth, limits, &err),
+        GraphSonTag::VertexProperty => decode_vertex_property(val, depth, limits, &err),
+        GraphSonTag::Path => decode_path(val, depth, limits, &err),
     }
 }
 
 fn decode_vertex(
     val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
     err: &impl Fn(String) -> GraphSonError,
 ) -> Result<Value, GraphSonError> {
     let obj = val
         .as_object()
         .ok_or_else(|| err("expected object".to_owned()))?;
-    let id = decode_value(obj.get("id").ok_or_else(|| err("missing id".to_owned()))?)?;
+    let id = decode_value_inner(
+        obj.get("id").ok_or_else(|| err("missing id".to_owned()))?,
+        depth + 1,
+        limits,
+    )?;
     let label = obj
         .get("label")
         .and_then(JsonValue::as_str)
         .unwrap_or("vertex")
         .to_owned();
+    check_string_len(label.len(), limits)?;
     let mut properties = BTreeMap::new();
     if let Some(JsonValue::Object(props_obj)) = obj.get("properties") {
         for (k, v) in props_obj {
+            check_string_len(k.len(), limits)?;
             if let Some(arr) = v.as_array() {
                 let mut vps = Vec::with_capacity(arr.len());
                 for item in arr {
-                    if let Value::VertexProperty(vp) = decode_value(item)? {
+                    if let Value::VertexProperty(vp) = decode_value_inner(item, depth + 1, limits)?
+                    {
                         vps.push(vp);
                     }
                 }
@@ -492,29 +599,40 @@ fn decode_vertex(
 
 fn decode_edge(
     val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
     err: &impl Fn(String) -> GraphSonError,
 ) -> Result<Value, GraphSonError> {
     let obj = val
         .as_object()
         .ok_or_else(|| err("expected object".to_owned()))?;
-    let id = decode_value(obj.get("id").ok_or_else(|| err("missing id".to_owned()))?)?;
+    let id = decode_value_inner(
+        obj.get("id").ok_or_else(|| err("missing id".to_owned()))?,
+        depth + 1,
+        limits,
+    )?;
     let label = obj
         .get("label")
         .and_then(JsonValue::as_str)
         .unwrap_or("edge")
         .to_owned();
-    let in_v = decode_value(
+    check_string_len(label.len(), limits)?;
+    let in_v = decode_value_inner(
         obj.get("inV")
             .ok_or_else(|| err("missing inV".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
     let in_v_label = obj
         .get("inVLabel")
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_owned();
-    let out_v = decode_value(
+    let out_v = decode_value_inner(
         obj.get("outV")
             .ok_or_else(|| err("missing outV".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
     let out_v_label = obj
         .get("outVLabel")
@@ -524,7 +642,8 @@ fn decode_edge(
     let mut properties = BTreeMap::new();
     if let Some(JsonValue::Object(props_obj)) = obj.get("properties") {
         for (k, v) in props_obj {
-            let decoded = decode_value(v)?;
+            check_string_len(k.len(), limits)?;
+            let decoded = decode_value_inner(v, depth + 1, limits)?;
             let prop_val = match decoded {
                 Value::Property(p) => *p.value,
                 other => other,
@@ -545,6 +664,8 @@ fn decode_edge(
 
 fn decode_property(
     val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
     err: &impl Fn(String) -> GraphSonError,
 ) -> Result<Value, GraphSonError> {
     let obj = val
@@ -555,9 +676,12 @@ fn decode_property(
         .and_then(JsonValue::as_str)
         .ok_or_else(|| err("missing key".to_owned()))?
         .to_owned();
-    let value = decode_value(
+    check_string_len(key.len(), limits)?;
+    let value = decode_value_inner(
         obj.get("value")
             .ok_or_else(|| err("missing value".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
     Ok(Value::Property(Property {
         key,
@@ -567,25 +691,35 @@ fn decode_property(
 
 fn decode_vertex_property(
     val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
     err: &impl Fn(String) -> GraphSonError,
 ) -> Result<Value, GraphSonError> {
     let obj = val
         .as_object()
         .ok_or_else(|| err("expected object".to_owned()))?;
-    let id = decode_value(obj.get("id").ok_or_else(|| err("missing id".to_owned()))?)?;
+    let id = decode_value_inner(
+        obj.get("id").ok_or_else(|| err("missing id".to_owned()))?,
+        depth + 1,
+        limits,
+    )?;
     let label = obj
         .get("label")
         .and_then(JsonValue::as_str)
         .ok_or_else(|| err("missing label".to_owned()))?
         .to_owned();
-    let value = decode_value(
+    check_string_len(label.len(), limits)?;
+    let value = decode_value_inner(
         obj.get("value")
             .ok_or_else(|| err("missing value".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
     let mut properties = BTreeMap::new();
     if let Some(JsonValue::Object(props_obj)) = obj.get("properties") {
         for (k, v) in props_obj {
-            properties.insert(k.clone(), decode_value(v)?);
+            check_string_len(k.len(), limits)?;
+            properties.insert(k.clone(), decode_value_inner(v, depth + 1, limits)?);
         }
     }
     Ok(Value::VertexProperty(VertexProperty {
@@ -598,18 +732,24 @@ fn decode_vertex_property(
 
 fn decode_path(
     val: &JsonValue,
+    depth: usize,
+    limits: GraphSonLimits,
     err: &impl Fn(String) -> GraphSonError,
 ) -> Result<Value, GraphSonError> {
     let obj = val
         .as_object()
         .ok_or_else(|| err("expected object".to_owned()))?;
-    let labels_val = decode_value(
+    let labels_val = decode_value_inner(
         obj.get("labels")
             .ok_or_else(|| err("missing labels".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
-    let objects_val = decode_value(
+    let objects_val = decode_value_inner(
         obj.get("objects")
             .ok_or_else(|| err("missing objects".to_owned()))?,
+        depth + 1,
+        limits,
     )?;
 
     let labels = match labels_val {

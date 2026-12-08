@@ -15,11 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static MONOTONIC_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 pub trait Clock: Send + Sync {
     fn now_millis(&self) -> u64;
+
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(self.now_millis())
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.now_millis()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,6 +41,20 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        let origin = MONOTONIC_ORIGIN.get_or_init(Instant::now);
+        u64::try_from(
+            Instant::now()
+                .saturating_duration_since(*origin)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX)
     }
 }
 

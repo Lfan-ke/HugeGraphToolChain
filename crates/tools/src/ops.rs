@@ -163,18 +163,14 @@ impl<'a> QueryOps<'a> {
     pub async fn cypher(&self, query: &str) -> Result<JsonValue> {
         self.client
             .cypher()
-            .execute(&CypherRequest {
-                query: query.to_owned(),
-            })
+            .execute(&CypherRequest::new(query))
             .await
     }
 
     pub async fn cypher_schedule(&self, query: &str) -> Result<i64> {
         self.client
             .cypher()
-            .submit_job(&CypherRequest {
-                query: query.to_owned(),
-            })
+            .submit_job(&CypherRequest::new(query))
             .await
     }
 }

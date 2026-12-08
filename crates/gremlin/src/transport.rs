@@ -32,6 +32,8 @@ pub enum GremlinError {
     Transport(String),
     #[error("gremlin codec error: {0}")]
     Codec(String),
+    #[error("invalid traversal: {0}")]
+    InvalidTraversal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

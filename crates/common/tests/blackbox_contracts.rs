@@ -16,11 +16,11 @@
 // under the License.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use hugegraph_common::{
     Clock, CompressionCodec, Error, ErrorKind, FakeClock, RelPath, RetryPolicy, SecretString,
-    blake3_hex, fingerprint_file, parse_properties, write_atomic,
+    SystemClock, blake3_hex, fingerprint_file, parse_properties, write_atomic,
 };
 
 #[test]
@@ -62,6 +62,14 @@ fn fake_clock_and_retry_backoff_cap() {
     let clock = FakeClock::new(1_000);
     clock.advance(Duration::from_millis(250));
     assert_eq!(clock.now_millis(), 1_250);
+    assert_eq!(clock.monotonic_ms(), 1_250);
+    assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_millis(1_250));
+
+    let sys = SystemClock;
+    let t0 = sys.monotonic_ms();
+    let t1 = sys.monotonic_ms();
+    assert!(t1 >= t0);
+    assert!(sys.now() > UNIX_EPOCH);
 
     let policy = RetryPolicy {
         max_attempts: 5,

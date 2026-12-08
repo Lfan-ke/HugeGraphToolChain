@@ -36,8 +36,38 @@ fn default_gremlin_lang() -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CypherErrorDetail {
+    #[serde(default)]
+    pub code: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CypherRequest {
     pub query: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, JsonValue>,
+}
+
+impl CypherRequest {
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            parameters: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_param(mut self, key: impl Into<String>, value: JsonValue) -> Self {
+        self.parameters.insert(key.into(), value);
+        self
+    }
+
+    pub fn with_parameters(mut self, parameters: BTreeMap<String, JsonValue>) -> Self {
+        self.parameters = parameters;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -86,3 +86,86 @@ impl Fixture {
         diff_json(&self.expected, actual, &self.ignored_paths)
     }
 }
+
+pub trait ContractNormalizer: Send + Sync {
+    fn normalize(&self, payload: &mut Value);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DefaultNormalizer {
+    pub paths: Vec<String>,
+}
+
+impl DefaultNormalizer {
+    pub fn new(paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            paths: paths.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn standard() -> Self {
+        Self::new(["$.task_id", "$.create", "$.update", "$.timestamp"])
+    }
+}
+
+impl ContractNormalizer for DefaultNormalizer {
+    fn normalize(&self, payload: &mut Value) {
+        normalize_json_paths(payload, &self.paths);
+    }
+}
+
+pub fn diff_with_normalizer(
+    expected: &Value,
+    actual: &Value,
+    normalizer: &dyn ContractNormalizer,
+) -> Vec<DiffEntry> {
+    let mut lhs = expected.clone();
+    let mut rhs = actual.clone();
+    normalizer.normalize(&mut lhs);
+    normalizer.normalize(&mut rhs);
+    diff_json(&lhs, &rhs, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    struct RedactStatusNormalizer;
+
+    impl ContractNormalizer for RedactStatusNormalizer {
+        fn normalize(&self, payload: &mut Value) {
+            normalize_json_paths(payload, &["$.status.runtime_ms".to_owned()]);
+        }
+    }
+
+    #[test]
+    fn default_normalizer_masks_standard_dynamic_fields() {
+        let expected = json!({
+            "task_id": 101,
+            "create": "2026-01-01T00:00:00Z",
+            "update": "2026-01-01T00:00:01Z",
+            "timestamp": 1111,
+            "name": "person"
+        });
+        let actual = json!({
+            "task_id": 999,
+            "create": "2026-12-08T12:00:00Z",
+            "update": "2026-12-08T12:00:01Z",
+            "timestamp": 2222,
+            "name": "person"
+        });
+        let diffs = diff_with_normalizer(&expected, &actual, &DefaultNormalizer::standard());
+        assert!(diffs.is_empty(), "unexpected diffs: {diffs:?}");
+    }
+
+    #[test]
+    fn custom_contract_normalizer_detects_non_normalized_diffs() {
+        let expected = json!({ "status": { "runtime_ms": 12 }, "ok": true });
+        let actual = json!({ "status": { "runtime_ms": 99 }, "ok": false });
+        let diffs = diff_with_normalizer(&expected, &actual, &RedactStatusNormalizer);
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "$.ok");
+    }
+}

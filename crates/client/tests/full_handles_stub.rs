@@ -421,9 +421,7 @@ async fn schema_graph_query_spaces_metrics_and_auth_handles_roundtrip() {
     assert_eq!(
         client
             .cypher()
-            .submit_job(&CypherRequest {
-                query: "MATCH (n) RETURN count(n)".to_owned(),
-            })
+            .submit_job(&CypherRequest::new("MATCH (n) RETURN count(n)"))
             .await
             .unwrap(),
         100
@@ -544,9 +542,7 @@ async fn schema_graph_query_spaces_metrics_and_auth_handles_roundtrip() {
     assert!(
         legacy_client
             .cypher()
-            .execute(&hugegraph_model::CypherRequest {
-                query: "MATCH (n) RETURN n".to_owned(),
-            })
+            .execute(&hugegraph_model::CypherRequest::new("MATCH (n) RETURN n"))
             .await
             .is_err()
     );

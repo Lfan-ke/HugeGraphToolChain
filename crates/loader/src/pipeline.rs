@@ -32,6 +32,7 @@ use crate::checkpoint::{
     CheckpointStore, FailureRecord, FailureWriter, FileCheckpointStore, UnitProgress,
 };
 use crate::mapping::{EdgeMapping, LoadMapping, VertexMapping};
+use crate::sink::{GraphMutation, RestBatchSink, SinkBackend};
 use crate::source::{CursorPosition, InputSource, LocalFileSource, RecordRow};
 use crate::transform::FieldTransform;
 
@@ -85,6 +86,7 @@ pub struct LoaderBuilder {
     custom_sources: BTreeMap<String, Box<dyn InputSource>>,
     transforms: Vec<Arc<dyn FieldTransform>>,
     checkpoint_store: Option<Arc<dyn CheckpointStore>>,
+    sink: Option<Arc<dyn SinkBackend>>,
     progress_sink: Option<Arc<dyn Fn(LoadProgressEvent) + Send + Sync>>,
 }
 
@@ -106,6 +108,7 @@ impl LoaderBuilder {
             custom_sources: BTreeMap::new(),
             transforms: Vec::new(),
             checkpoint_store: None,
+            sink: None,
             progress_sink: None,
         }
     }
@@ -131,6 +134,11 @@ impl LoaderBuilder {
 
     pub fn with_checkpoint_store(mut self, store: Arc<dyn CheckpointStore>) -> Self {
         self.checkpoint_store = Some(store);
+        self
+    }
+
+    pub fn with_sink(mut self, sink: Arc<dyn SinkBackend>) -> Self {
+        self.sink = Some(sink);
         self
     }
 
@@ -207,6 +215,11 @@ impl LoaderBuilder {
             None => None,
         };
 
+        let sink_backend: Arc<dyn SinkBackend> = self
+            .sink
+            .clone()
+            .unwrap_or_else(|| Arc::new(RestBatchSink::new(self.client.clone())));
+
         let schema_types: BTreeMap<String, DataType> = self
             .client
             .schema()
@@ -265,13 +278,13 @@ impl LoaderBuilder {
                 let (tx, rx) =
                     mpsc::channel::<(RecordRow, NewVertex)>(self.config.channel_capacity);
                 let mut join_set = JoinSet::new();
-                let client = self.client.clone();
+                let sink = Arc::clone(&sink_backend);
                 let cfg = self.config.clone();
                 let cancel_child = cancel.child_token();
 
-                join_set.spawn(async move {
-                    consume_vertex_batches(client, rx, cfg, cancel_child).await
-                });
+                join_set.spawn(
+                    async move { consume_vertex_batches(sink, rx, cfg, cancel_child).await },
+                );
 
                 let mut last_offset = resume.map_or(0, |r| r.byte_offset);
                 let mut last_line = resume.map_or(0, |r| r.line_number);
@@ -366,7 +379,7 @@ impl LoaderBuilder {
                     if batch.len() >= self.config.batch_size {
                         let chunk = std::mem::take(&mut batch);
                         let (ok_count, failures) =
-                            commit_edge_batch_with_bisection(&self.client, &chunk).await?;
+                            commit_edge_batch_with_bisection(&sink_backend, &chunk).await?;
                         report.edges_loaded += ok_count;
                         for rec in failures {
                             report.failures += 1;
@@ -378,7 +391,7 @@ impl LoaderBuilder {
                 }
                 if !batch.is_empty() {
                     let (ok_count, failures) =
-                        commit_edge_batch_with_bisection(&self.client, &batch).await?;
+                        commit_edge_batch_with_bisection(&sink_backend, &batch).await?;
                     report.edges_loaded += ok_count;
                     for rec in failures {
                         report.failures += 1;
@@ -398,7 +411,7 @@ impl LoaderBuilder {
 }
 
 async fn consume_vertex_batches(
-    client: Client,
+    sink: Arc<dyn SinkBackend>,
     mut rx: mpsc::Receiver<(RecordRow, NewVertex)>,
     cfg: LoaderConfig,
     cancel: CancellationToken,
@@ -417,14 +430,14 @@ async fn consume_vertex_batches(
         if batch.len() >= cfg.batch_size || approx_bytes >= cfg.max_batch_bytes {
             let chunk = std::mem::take(&mut batch);
             approx_bytes = 0;
-            let (ok, mut fails) = commit_vertex_batch_with_bisection(&client, &chunk).await?;
+            let (ok, mut fails) = commit_vertex_batch_with_bisection(&sink, &chunk).await?;
             committed += ok;
             failures.append(&mut fails);
         }
     }
 
     if !batch.is_empty() {
-        let (ok, mut fails) = commit_vertex_batch_with_bisection(&client, &batch).await?;
+        let (ok, mut fails) = commit_vertex_batch_with_bisection(&sink, &batch).await?;
         committed += ok;
         failures.append(&mut fails);
     }
@@ -433,15 +446,18 @@ async fn consume_vertex_batches(
 }
 
 fn commit_vertex_batch_with_bisection<'a>(
-    client: &'a Client,
+    sink: &'a Arc<dyn SinkBackend>,
     items: &'a [(RecordRow, NewVertex)],
 ) -> crate::source::BoxFuture<'a, Result<(usize, Vec<FailureRecord>)>> {
     Box::pin(async move {
         if items.is_empty() {
             return Ok((0, Vec::new()));
         }
-        let payload: Vec<NewVertex> = items.iter().map(|(_, v)| v.clone()).collect();
-        match client.graph().create_vertices(&payload).await {
+        let payload: Vec<GraphMutation> = items
+            .iter()
+            .map(|(_, v)| GraphMutation::Vertex(v.clone()))
+            .collect();
+        match sink.write_batch(&payload).await {
             Ok(_) => Ok((items.len(), Vec::new())),
             Err(err) if err.kind == ErrorKind::Validation => {
                 if items.len() == 1 {
@@ -460,9 +476,9 @@ fn commit_vertex_batch_with_bisection<'a>(
                 }
                 let mid = items.len() / 2;
                 let (left_ok, mut left_fail) =
-                    commit_vertex_batch_with_bisection(client, &items[..mid]).await?;
+                    commit_vertex_batch_with_bisection(sink, &items[..mid]).await?;
                 let (right_ok, mut right_fail) =
-                    commit_vertex_batch_with_bisection(client, &items[mid..]).await?;
+                    commit_vertex_batch_with_bisection(sink, &items[mid..]).await?;
                 left_fail.append(&mut right_fail);
                 Ok((left_ok + right_ok, left_fail))
             }
@@ -472,15 +488,18 @@ fn commit_vertex_batch_with_bisection<'a>(
 }
 
 fn commit_edge_batch_with_bisection<'a>(
-    client: &'a Client,
+    sink: &'a Arc<dyn SinkBackend>,
     items: &'a [(RecordRow, NewEdge)],
 ) -> crate::source::BoxFuture<'a, Result<(usize, Vec<FailureRecord>)>> {
     Box::pin(async move {
         if items.is_empty() {
             return Ok((0, Vec::new()));
         }
-        let payload: Vec<NewEdge> = items.iter().map(|(_, e)| e.clone()).collect();
-        match client.graph().create_edges(&payload).await {
+        let payload: Vec<GraphMutation> = items
+            .iter()
+            .map(|(_, e)| GraphMutation::Edge(e.clone()))
+            .collect();
+        match sink.write_batch(&payload).await {
             Ok(_) => Ok((items.len(), Vec::new())),
             Err(err) if err.kind == ErrorKind::Validation => {
                 if items.len() == 1 {
@@ -499,9 +518,9 @@ fn commit_edge_batch_with_bisection<'a>(
                 }
                 let mid = items.len() / 2;
                 let (left_ok, mut left_fail) =
-                    commit_edge_batch_with_bisection(client, &items[..mid]).await?;
+                    commit_edge_batch_with_bisection(sink, &items[..mid]).await?;
                 let (right_ok, mut right_fail) =
-                    commit_edge_batch_with_bisection(client, &items[mid..]).await?;
+                    commit_edge_batch_with_bisection(sink, &items[mid..]).await?;
                 left_fail.append(&mut right_fail);
                 Ok((left_ok + right_ok, left_fail))
             }

@@ -16,11 +16,13 @@
 // under the License.
 
 pub mod checkpoint;
+pub mod decoder;
 pub mod framer;
 pub mod mapping;
 pub mod pipeline;
 #[cfg(feature = "script")]
 pub mod script;
+pub mod sink;
 pub mod source;
 pub mod sources;
 pub mod transform;
@@ -29,11 +31,13 @@ pub use checkpoint::{
     CheckpointData, CheckpointStore, FailureRecord, FailureWriter, FileCheckpointStore,
     UnitProgress, read_failure_records,
 };
+pub use decoder::{CsvDecoder, DecodeStatus, JsonDecoder, RecordDecoder, RowBuf, TextDecoder};
 pub use framer::{LineFramer, PhysicalLine};
 pub use mapping::{EdgeMapping, FileFormat, LoadMapping, SourceSpec, VertexMapping};
 pub use pipeline::{LoadProgressEvent, LoadReport, LoaderBuilder, LoaderConfig};
 #[cfg(feature = "script")]
 pub use script::RhaiTransform;
+pub use sink::{BatchOutcome, GraphMutation, RestBatchSink, SinkBackend};
 pub use source::{
     BoxFuture, CursorPosition, INPUT_SOURCE_PLUGINS, InputSource, InputUnit, LocalFileSource,
     PluginDescriptor, RecordRow, RowStream,

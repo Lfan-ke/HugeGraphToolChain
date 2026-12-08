@@ -238,9 +238,7 @@ async fn replays_v15_v17_v18_wire_contracts() {
         .unwrap();
     gs.tasks().list(None).await.unwrap();
     gs.cypher()
-        .execute(&CypherRequest {
-            query: "MATCH (n) RETURN n LIMIT 1".to_owned(),
-        })
+        .execute(&CypherRequest::new("MATCH (n) RETURN n LIMIT 1"))
         .await
         .unwrap();
     gs.spaces()

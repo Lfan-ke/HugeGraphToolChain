@@ -21,6 +21,7 @@ use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 
+use crate::GremlinError;
 use crate::model::Value;
 
 mod sealed {
@@ -28,6 +29,75 @@ mod sealed {
 }
 
 pub trait State: sealed::Sealed {}
+pub use State as TraversalState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Out,
+    In,
+}
+
+impl Direction {
+    fn as_gremlin(self) -> &'static str {
+        match self {
+            Self::Out => "Direction.OUT",
+            Self::In => "Direction.IN",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Merge {
+    OnCreate,
+    OnMatch,
+    OutV,
+    InV,
+}
+
+impl Merge {
+    fn as_gremlin(self) -> &'static str {
+        match self {
+            Self::OnCreate => "Merge.onCreate",
+            Self::OnMatch => "Merge.onMatch",
+            Self::OutV => "Merge.outV",
+            Self::InV => "Merge.inV",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    None,
+    Unproductive,
+}
+
+impl Pick {
+    fn as_gremlin(self) -> &'static str {
+        match self {
+            Self::None => "Pick.none",
+            Self::Unproductive => "Pick.unproductive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DT {
+    Second,
+    Minute,
+    Hour,
+    Day,
+}
+
+impl DT {
+    fn as_gremlin(self) -> &'static str {
+        match self {
+            Self::Second => "DT.second",
+            Self::Minute => "DT.minute",
+            Self::Hour => "DT.hour",
+            Self::Day => "DT.day",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Element;
@@ -58,6 +128,8 @@ pub enum Arg {
     Val(Value),
     Pred(Predicate),
     Sub(Vec<Step>),
+    Raw(String),
+    Map(Vec<(Arg, Arg)>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,6 +339,212 @@ pub mod g {
             _state: PhantomData,
         }
     }
+
+    #[expect(non_snake_case, reason = "Matches TinkerPop g.mergeV() API")]
+    pub fn mergeV(match_map: BTreeMap<String, Value>) -> MergeVertexBuilder {
+        MergeVertexBuilder::new(match_map)
+    }
+
+    #[expect(non_snake_case, reason = "Matches TinkerPop g.mergeE() API")]
+    pub fn mergeE(match_map: BTreeMap<String, Value>) -> MergeEdgeBuilder {
+        MergeEdgeBuilder::new(match_map)
+    }
+
+    pub fn datetime(iso8601: &str) -> Traversal<Scalar> {
+        Traversal {
+            is_anonymous: false,
+            steps: vec![Step {
+                name: "datetime",
+                args: vec![Arg::Val(Value::String(iso8601.to_owned()))],
+            }],
+            _state: PhantomData,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeVertexBuilder {
+    match_map: BTreeMap<String, Value>,
+    on_create: Option<BTreeMap<String, Value>>,
+    on_match: Option<BTreeMap<String, Value>>,
+}
+
+impl MergeVertexBuilder {
+    pub fn new(match_map: BTreeMap<String, Value>) -> Self {
+        Self {
+            match_map,
+            on_create: None,
+            on_match: None,
+        }
+    }
+
+    pub fn on_create(mut self, props: BTreeMap<String, Value>) -> Self {
+        self.on_create = Some(props);
+        self
+    }
+
+    pub fn on_match(mut self, props: BTreeMap<String, Value>) -> Self {
+        self.on_match = Some(props);
+        self
+    }
+
+    pub fn build(self) -> Result<Traversal<Element>, GremlinError> {
+        if let Some(on_create) = &self.on_create {
+            check_merge_conflicts(&self.match_map, on_create)?;
+        }
+        let mut steps = vec![Step {
+            name: "mergeV",
+            args: vec![map_arg_from_strings(&self.match_map)],
+        }];
+        if let Some(on_create) = &self.on_create {
+            steps.push(Step {
+                name: "option",
+                args: vec![
+                    Arg::Raw(Merge::OnCreate.as_gremlin().to_owned()),
+                    map_arg_from_strings(on_create),
+                ],
+            });
+        }
+        if let Some(on_match) = &self.on_match {
+            steps.push(Step {
+                name: "option",
+                args: vec![
+                    Arg::Raw(Merge::OnMatch.as_gremlin().to_owned()),
+                    map_arg_from_strings(on_match),
+                ],
+            });
+        }
+        Ok(Traversal {
+            is_anonymous: false,
+            steps,
+            _state: PhantomData,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeEdgeBuilder {
+    match_map: BTreeMap<String, Value>,
+    out_v: Option<Value>,
+    in_v: Option<Value>,
+    on_create: Option<BTreeMap<String, Value>>,
+    on_match: Option<BTreeMap<String, Value>>,
+}
+
+impl MergeEdgeBuilder {
+    pub fn new(match_map: BTreeMap<String, Value>) -> Self {
+        Self {
+            match_map,
+            out_v: None,
+            in_v: None,
+            on_create: None,
+            on_match: None,
+        }
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    pub fn from_v(mut self, out_v: impl Into<Value>) -> Self {
+        self.out_v = Some(out_v.into());
+        self
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    pub fn to_v(mut self, in_v: impl Into<Value>) -> Self {
+        self.in_v = Some(in_v.into());
+        self
+    }
+
+    pub fn on_create(mut self, props: BTreeMap<String, Value>) -> Self {
+        self.on_create = Some(props);
+        self
+    }
+
+    pub fn on_match(mut self, props: BTreeMap<String, Value>) -> Self {
+        self.on_match = Some(props);
+        self
+    }
+
+    pub fn build(self) -> Result<Traversal<Element>, GremlinError> {
+        let out_v = self.out_v.ok_or_else(|| {
+            GremlinError::InvalidTraversal(
+                "mergeE requires explicit Direction.OUT vertex via from_v()".to_owned(),
+            )
+        })?;
+        let in_v = self.in_v.ok_or_else(|| {
+            GremlinError::InvalidTraversal(
+                "mergeE requires explicit Direction.IN vertex via to_v()".to_owned(),
+            )
+        })?;
+        if let Some(on_create) = &self.on_create {
+            check_merge_conflicts(&self.match_map, on_create)?;
+        }
+
+        let mut entries = vec![
+            (
+                Arg::Raw(Direction::Out.as_gremlin().to_owned()),
+                Arg::Val(out_v),
+            ),
+            (
+                Arg::Raw(Direction::In.as_gremlin().to_owned()),
+                Arg::Val(in_v),
+            ),
+        ];
+        for (k, v) in &self.match_map {
+            entries.push((Arg::Str(k.clone()), Arg::Val(v.clone())));
+        }
+
+        let mut steps = vec![Step {
+            name: "mergeE",
+            args: vec![Arg::Map(entries)],
+        }];
+        if let Some(on_create) = &self.on_create {
+            steps.push(Step {
+                name: "option",
+                args: vec![
+                    Arg::Raw(Merge::OnCreate.as_gremlin().to_owned()),
+                    map_arg_from_strings(on_create),
+                ],
+            });
+        }
+        if let Some(on_match) = &self.on_match {
+            steps.push(Step {
+                name: "option",
+                args: vec![
+                    Arg::Raw(Merge::OnMatch.as_gremlin().to_owned()),
+                    map_arg_from_strings(on_match),
+                ],
+            });
+        }
+        Ok(Traversal {
+            is_anonymous: false,
+            steps,
+            _state: PhantomData,
+        })
+    }
+}
+
+fn check_merge_conflicts(
+    match_map: &BTreeMap<String, Value>,
+    on_create: &BTreeMap<String, Value>,
+) -> Result<(), GremlinError> {
+    for (k, v) in on_create {
+        if let Some(existing) = match_map.get(k)
+            && existing != v
+        {
+            return Err(GremlinError::InvalidTraversal(format!(
+                "merge onCreate conflicts with match key '{k}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn map_arg_from_strings(map: &BTreeMap<String, Value>) -> Arg {
+    Arg::Map(
+        map.iter()
+            .map(|(k, v)| (Arg::Str(k.clone()), Arg::Val(v.clone())))
+            .collect(),
+    )
 }
 
 pub mod anon {
@@ -300,6 +578,17 @@ pub mod anon {
             steps: vec![Step {
                 name: "values",
                 args: keys.iter().map(|s| Arg::Str((*s).to_owned())).collect(),
+            }],
+            _state: PhantomData,
+        }
+    }
+
+    pub fn datetime(iso8601: &str) -> Traversal<Scalar> {
+        Traversal {
+            is_anonymous: true,
+            steps: vec![Step {
+                name: "datetime",
+                args: vec![Arg::Val(Value::String(iso8601.to_owned()))],
             }],
             _state: PhantomData,
         }
@@ -358,6 +647,66 @@ impl<S: State> Traversal<S> {
 
     pub fn local<T: State>(self, sub: Traversal<T>) -> Traversal<T> {
         self.push("local", vec![Arg::Sub(sub.steps)])
+    }
+
+    /// TinkerPop 3.8 `none(P)` list-filtering step (parameterless `none()` was removed in 3.8).
+    pub fn none(self, pred: impl Into<Predicate>) -> Traversal<S> {
+        self.push("none", vec![Arg::Pred(pred.into())])
+    }
+
+    pub fn choose<T: State>(self, condition: Traversal<T>) -> Traversal<Any> {
+        self.push("choose", vec![Arg::Sub(condition.steps)])
+    }
+
+    pub fn option<T: State>(self, pick: Pick, branch: Traversal<T>) -> Traversal<Any> {
+        self.push(
+            "option",
+            vec![
+                Arg::Raw(pick.as_gremlin().to_owned()),
+                Arg::Sub(branch.steps),
+            ],
+        )
+    }
+
+    pub fn option_value<T: State>(
+        self,
+        key: impl Into<Value>,
+        branch: Traversal<T>,
+    ) -> Traversal<Any> {
+        self.push("option", vec![Arg::Val(key.into()), Arg::Sub(branch.steps)])
+    }
+
+    pub fn option_merge(self, merge: Merge, props: BTreeMap<String, Value>) -> Traversal<Element> {
+        self.push(
+            "option",
+            vec![
+                Arg::Raw(merge.as_gremlin().to_owned()),
+                map_arg_from_strings(&props),
+            ],
+        )
+    }
+
+    pub fn date_add(self, unit: DT, amount: i64) -> Traversal<Scalar> {
+        self.push(
+            "dateAdd",
+            vec![
+                Arg::Raw(unit.as_gremlin().to_owned()),
+                Arg::Val(Value::Int64(amount)),
+            ],
+        )
+    }
+
+    pub fn date_diff<T: State>(self, other: Traversal<T>) -> Traversal<Scalar> {
+        self.push("dateDiff", vec![Arg::Sub(other.steps)])
+    }
+
+    pub fn split(self, separator: &str) -> Traversal<Scalar> {
+        self.push("split", vec![Arg::Val(Value::String(separator.to_owned()))])
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    pub fn as_string(self) -> Traversal<Scalar> {
+        self.push("asString", Vec::new())
     }
 
     pub fn path(self) -> Traversal<Path> {
@@ -512,6 +861,24 @@ fn write_arg(out: &mut String, arg: &Arg, bindings: &mut BTreeMap<String, Value>
                 out.push(')');
             }
         }
+        Arg::Raw(raw) => out.push_str(raw),
+        Arg::Map(entries) => {
+            out.push('[');
+            for (idx, (k, v)) in entries.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                match k {
+                    Arg::Raw(raw) => {
+                        let _ = write!(out, "({raw})");
+                    }
+                    other => write_arg(out, other, bindings),
+                }
+                out.push_str(": ");
+                write_arg(out, v, bindings);
+            }
+            out.push(']');
+        }
     }
 }
 
@@ -618,6 +985,13 @@ fn arg_to_json(arg: &Arg) -> serde_json::Value {
                 .iter()
                 .map(|s| (s.name, s.args.iter().map(arg_to_json).collect::<Vec<_>>()))
                 .collect::<Vec<_>>()
+        ),
+        Arg::Raw(raw) => serde_json::Value::String(raw.clone()),
+        Arg::Map(entries) => serde_json::Value::Array(
+            entries
+                .iter()
+                .map(|(k, v)| serde_json::json!([arg_to_json(k), arg_to_json(v)]))
+                .collect(),
         ),
     }
 }

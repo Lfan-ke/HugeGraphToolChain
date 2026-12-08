@@ -21,8 +21,17 @@ use regex::Regex;
 
 use crate::source::RecordRow;
 
-pub trait FieldTransform: Send + Sync + std::fmt::Debug {
+pub trait FieldTransform: Send + Sync {
     fn apply(&self, row: &mut RecordRow) -> hugegraph_common::Result<()>;
+}
+
+impl<F> FieldTransform for F
+where
+    F: Fn(&mut RecordRow) -> hugegraph_common::Result<()> + Send + Sync,
+{
+    fn apply(&self, row: &mut RecordRow) -> hugegraph_common::Result<()> {
+        (self)(row)
+    }
 }
 
 #[derive(Debug, Clone, Default)]

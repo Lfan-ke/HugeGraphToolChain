@@ -15,17 +15,40 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::collections::BTreeMap;
+
 use http::Method;
 use hugegraph_common::Result;
 use hugegraph_model::schema::{
     EdgeLabel, IndexLabel, PropertyKey, SchemaDiff, SchemaSnapshot, SchemaSpec, VertexLabel,
     groovy::parse_groovy_schema,
 };
-use hugegraph_transport::EndpointKind;
+use hugegraph_transport::{EndpointKind, HttpRequest, decode_json_checked, map_rest_error};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 
 use crate::Client;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserdataAction {
+    Append,
+    Eliminate,
+}
+
+impl UserdataAction {
+    pub fn as_query_str(self) -> &'static str {
+        match self {
+            Self::Append => "append",
+            Self::Eliminate => "eliminate",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskIdResponse {
+    #[serde(default)]
+    task_id: Option<i64>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct SchemaHandle<'a> {
@@ -88,6 +111,27 @@ impl<'a> SchemaHandle<'a> {
                 EndpointKind::Schema,
                 &format!("propertykeys/{name}"),
                 &[],
+            )
+            .await
+    }
+
+    pub async fn update_property_key_userdata(
+        &self,
+        name: &str,
+        userdata: &BTreeMap<String, JsonValue>,
+        action: UserdataAction,
+    ) -> Result<JsonValue> {
+        let body = json!({
+            "name": name,
+            "userdata": userdata,
+        });
+        self.client
+            .send_json(
+                Method::PUT,
+                EndpointKind::Schema,
+                &format!("propertykeys/{name}"),
+                &[("action", action.as_query_str().to_owned())],
+                &body,
             )
             .await
     }
@@ -219,6 +263,51 @@ impl<'a> SchemaHandle<'a> {
                 &[],
             )
             .await
+    }
+
+    pub async fn update_index_label_userdata(
+        &self,
+        name: &str,
+        userdata: &BTreeMap<String, JsonValue>,
+        action: UserdataAction,
+    ) -> Result<JsonValue> {
+        let body = json!({
+            "name": name,
+            "userdata": userdata,
+        });
+        self.client
+            .send_json(
+                Method::PUT,
+                EndpointKind::Schema,
+                &format!("indexlabels/{name}"),
+                &[("action", action.as_query_str().to_owned())],
+                &body,
+            )
+            .await
+    }
+
+    pub async fn create_index_label_task(&self, il: &IndexLabel) -> Result<Option<i64>> {
+        let resp = self.create_index_label(il).await?;
+        Ok(resp.get("task_id").and_then(JsonValue::as_i64))
+    }
+
+    pub async fn delete_index_label_task(&self, name: &str) -> Result<Option<i64>> {
+        let req = HttpRequest::new(
+            Method::DELETE,
+            self.client
+                .inner
+                .resolver
+                .resolve(EndpointKind::Schema, &format!("indexlabels/{name}")),
+        );
+        let resp = self.client.inner.transport.send_boxed(req).await?;
+        if resp.body.is_empty() {
+            if !resp.status.is_success() {
+                return Err(map_rest_error(resp.status, &resp.body));
+            }
+            return Ok(None);
+        }
+        let parsed: TaskIdResponse = decode_json_checked(resp.status, &resp.body)?;
+        Ok(parsed.task_id)
     }
 
     pub async fn apply(&self, spec: &SchemaSpec) -> Result<SchemaDiff> {

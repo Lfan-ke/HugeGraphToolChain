@@ -45,9 +45,7 @@ async fn connect_detects_graphspace_and_gates_legacy_cypher() {
     assert!(!legacy_client.capabilities().supports_graph_spaces);
     let err = legacy_client
         .cypher()
-        .execute(&CypherRequest {
-            query: "MATCH (n) RETURN n".to_owned(),
-        })
+        .execute(&CypherRequest::new("MATCH (n) RETURN n"))
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
@@ -76,9 +74,7 @@ async fn connect_detects_graphspace_and_gates_legacy_cypher() {
     assert!(gs_client.capabilities().supports_cypher);
     let resp = gs_client
         .cypher()
-        .execute(&CypherRequest {
-            query: "MATCH (n) RETURN n".to_owned(),
-        })
+        .execute(&CypherRequest::new("MATCH (n) RETURN n"))
         .await
         .unwrap();
     assert_eq!(resp, json!({ "data": [] }));

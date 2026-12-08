@@ -34,7 +34,7 @@ pub use graph::{
     BatchEdgeRequest, BatchVertexRequest, Edge, NewEdge, NewVertex, Page, UpdateStrategyMap, Vertex,
 };
 pub use id::{EdgeId, SplicingId, VertexId};
-pub use query::{CypherRequest, GremlinJobRequest, GremlinResponse};
+pub use query::{CypherErrorDetail, CypherRequest, GremlinJobRequest, GremlinResponse};
 pub use schema::{
     EdgeLabel, IdStrategySpec, IndexLabel, PropertyKey, SchemaDiff, SchemaSnapshot, SchemaSpec,
     VertexLabel,

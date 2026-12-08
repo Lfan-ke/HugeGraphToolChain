@@ -24,6 +24,7 @@ use hugegraph_common::{CompressionCodec, Error, ErrorKind, Result, fingerprint_f
 use regex::Regex;
 use tokio::io::{AsyncSeekExt, SeekFrom};
 
+use crate::decoder::{CsvDecoder, DecodeStatus, JsonDecoder, RecordDecoder, RowBuf};
 use crate::framer::LineFramer;
 use crate::mapping::{FileFormat, SourceSpec};
 
@@ -182,7 +183,10 @@ async fn collect_rows_from_framer<R: tokio::io::AsyncRead + Unpin>(
     skip_re: Option<&Regex>,
     resume_from: Option<CursorPosition>,
 ) -> Result<Vec<Result<RecordRow>>> {
-    let mut header = spec.header.clone();
+    let decoder: Box<dyn RecordDecoder> = match spec.format {
+        FileFormat::Csv => Box::new(CsvDecoder::new(spec.header.clone())),
+        FileFormat::Json | FileFormat::Ndjson => Box::new(JsonDecoder),
+    };
     let mut rows = Vec::new();
     let skip_line = resume_from.map_or(0, |p| p.line_number);
 
@@ -200,45 +204,12 @@ async fn collect_rows_from_framer<R: tokio::io::AsyncRead + Unpin>(
             continue;
         }
 
-        let fields = match spec.format {
-            FileFormat::Csv => {
-                let mut rdr = csv::ReaderBuilder::new()
-                    .has_headers(false)
-                    .from_reader(line.text.as_bytes());
-                let rec =
-                    rdr.records().next().transpose().map_err(|e| {
-                        Error::new(ErrorKind::Codec, format!("CSV parse error: {e}"))
-                    })?;
-                let Some(rec) = rec else {
-                    continue;
-                };
-                if header.is_empty() {
-                    header = rec.iter().map(str::to_owned).collect();
-                    continue;
-                }
-                let mut map = BTreeMap::new();
-                for (col, val) in header.iter().zip(rec.iter()) {
-                    map.insert(col.clone(), val.to_owned());
-                }
-                map
-            }
-            FileFormat::Json | FileFormat::Ndjson => {
-                let val: serde_json::Value = serde_json::from_str(trimmed)
-                    .map_err(|e| Error::new(ErrorKind::Codec, format!("JSON parse error: {e}")))?;
-                let Some(obj) = val.as_object() else {
-                    continue;
-                };
-                let mut map = BTreeMap::new();
-                for (k, v) in obj {
-                    let s = match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    map.insert(k.clone(), s);
-                }
-                map
-            }
-        };
+        let mut row_buf = RowBuf::default();
+        match decoder.decode_frame(line.text.as_bytes(), &mut row_buf)? {
+            DecodeStatus::Skipped | DecodeStatus::HeaderConsumed => continue,
+            DecodeStatus::Decoded => {}
+        }
+        let fields = row_buf.into_fields();
 
         rows.push(Ok(RecordRow {
             unit_id: unit_id.to_owned(),

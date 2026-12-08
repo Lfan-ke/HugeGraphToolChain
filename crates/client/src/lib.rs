@@ -20,6 +20,7 @@ pub mod graph;
 pub mod graphs;
 pub mod query;
 pub mod schema;
+pub mod session;
 pub mod tasks;
 pub mod traverser;
 
@@ -46,7 +47,8 @@ pub use graph::{EdgeQuery, GraphHandle, PropertyAction, VertexQuery};
 pub use graphs::{GraphModeGuard, GraphsHandle};
 pub use gremlin;
 pub use query::{CypherHandle, GremlinHandle};
-pub use schema::SchemaHandle;
+pub use schema::{SchemaHandle, UserdataAction};
+pub use session::{CypherResult, GraphSession};
 pub use tasks::TasksHandle;
 pub use traverser::TraverserHandle;
 

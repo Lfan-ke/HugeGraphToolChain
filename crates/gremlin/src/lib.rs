@@ -20,13 +20,16 @@ pub mod model;
 pub mod transport;
 pub mod traversal;
 
-pub use graphson::{GraphSonFormat, decode_value, encode_value};
+pub use graphson::{
+    GraphSonError, GraphSonFormat, GraphSonLimits, decode_value, decode_value_with_limits,
+    encode_value,
+};
 pub use model::{
     Edge, FromValue, Path, Property, ResponseEnvelope, ResponseStatus, ResultSet, Value, Vertex,
     VertexProperty,
 };
 pub use transport::{GremlinError, GremlinRequest, GremlinTransport};
 pub use traversal::{
-    Any, Bytecode, Element, Map, P, Path as PathState, Predicate, Scalar, State, TextP, Traversal,
-    anon, g,
+    Any, Bytecode, DT, Direction, Element, Map, Merge, MergeEdgeBuilder, MergeVertexBuilder, P,
+    Path as PathState, Pick, Predicate, Scalar, State, TextP, Traversal, TraversalState, anon, g,
 };

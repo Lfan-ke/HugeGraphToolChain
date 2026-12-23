@@ -156,3 +156,9 @@ codeium-instructions.md
 *.ai-prompt.md
 WARP.md
 /.agents
+ai-e2e/node_modules/
+ai-e2e/out/
+ai-e2e/web/.e2e/
+ai-e2e/web/midscene_run/
+ai-e2e/package-lock.json
+ai-e2e/midscene_run/

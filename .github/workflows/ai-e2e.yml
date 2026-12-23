@@ -1,0 +1,276 @@
+name: ai-e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - exp/ai-e2e
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-fixture:
+    name: Build candidate server fixture
+    if: github.repository == 'Lfan-ke/HugeGraphToolChain'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Java 17
+        uses: ./.github/actions/setup-java-env
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Build and upload candidate Server fixture
+        uses: ./.github/actions/setup-hugegraph-server
+        with:
+          mode: build
+          java-version: '17'
+          export-candidate-sdk: 'true'
+          repository: apache/hugegraph
+          fetch-ref: 86c05ef9c5d417bd37eab21d4ecd5af82bab17ef
+          commit-id: 86c05ef9c5d417bd37eab21d4ecd5af82bab17ef
+          artifact-name: ai-e2e-candidate-server
+
+  ai-e2e:
+    name: Four-layer black-box E2E
+    if: github.repository == 'Lfan-ke/HugeGraphToolChain'
+    needs: server-fixture
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      MAVEN_OPTS: -Xmx2g -XX:MaxMetaspaceSize=768m
+      JAVA_OPTIONS: -Xms256m -Xmx1024m
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Java 17
+        uses: ./.github/actions/setup-java-env
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Activate pinned pnpm
+        id: pnpm
+        working-directory: hugegraph-hubble/hubble-fe
+        run: |
+          corepack enable
+          pnpm --version
+          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p 'require("./package.json").packageManager')" >> "$GITHUB_OUTPUT"
+          echo "node=$(node --version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm.outputs.node }}-${{ steps.pnpm.outputs.version }}-${{ hashFiles('hugegraph-hubble/hubble-fe/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm.outputs.node }}-${{ steps.pnpm.outputs.version }}-
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-ai-e2e-${{ hashFiles('ai-e2e/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-playwright-ai-e2e-
+
+      - name: Setup candidate SDK and Server archive
+        id: candidate-sdk
+        uses: ./.github/actions/setup-candidate-sdk
+        with:
+          repository: apache/hugegraph
+          ref: 86c05ef9c5d417bd37eab21d4ecd5af82bab17ef
+          expected-commit: 86c05ef9c5d417bd37eab21d4ecd5af82bab17ef
+          fixture-artifact: ai-e2e-candidate-server
+
+      - name: Build frontend and package Loader, Tools, Hubble
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          set -euo pipefail
+          node hugegraph-hubble/hubble-dist/assembly/travis/build-frontend.mjs --mode production
+          mvn -pl hugegraph-client,hugegraph-loader,hugegraph-tools,hugegraph-hubble/hubble-be,hugegraph-hubble/hubble-dist \
+            -am package \
+            -DskipTests -Dmaven.javadoc.skip=true \
+            -Dmaven.repo.local="${{ steps.candidate-sdk.outputs.maven-repo }}" \
+            -ntp -B
+
+          RUNTIME="$RUNNER_TEMP/runtime"
+          mkdir -p "$RUNTIME/loader" "$RUNTIME/tools" "$RUNTIME/hubble" "$RUNTIME/server"
+
+          LOADER_TAR=$(ls hugegraph-loader/target/apache-hugegraph-loader-*.tar.gz | head -n 1)
+          TOOLS_TAR=$(ls hugegraph-tools/target/apache-hugegraph-tools-*.tar.gz | head -n 1)
+          HUBBLE_TAR=$(ls hugegraph-hubble/target/apache-hugegraph-hubble-*.tar.gz | head -n 1)
+
+          tar -xzf "$LOADER_TAR" -C "$RUNTIME/loader" --strip-components=1
+          tar -xzf "$TOOLS_TAR" -C "$RUNTIME/tools" --strip-components=1
+          tar -xzf "$HUBBLE_TAR" -C "$RUNTIME/hubble" --strip-components=1
+          tar -xzf "${{ steps.candidate-sdk.outputs.archive }}" -C "$RUNTIME/server" --strip-components=1
+
+          echo "RUNTIME=$RUNTIME" >> "$GITHUB_ENV"
+
+      - name: Start standalone HugeGraph Server and Hubble
+        run: |
+          set -euo pipefail
+          SRT="$RUNTIME/server"
+          mkdir -p "$SRT/data" "$SRT/wal" "$SRT/logs"
+          sed -i 's|^restserver.url=.*|restserver.url=http://127.0.0.1:8080|' "$SRT/conf/rest-server.properties"
+          sed -i 's|^#*host:.*|host: 127.0.0.1|' "$SRT/conf/gremlin-server.yaml"
+          sed -i 's|^#*port: 8182|port: 8182|' "$SRT/conf/gremlin-server.yaml"
+          grep -q '^gremlinserver.url=' "$SRT/conf/rest-server.properties" \
+            && sed -i 's|^gremlinserver.url=.*|gremlinserver.url=http://127.0.0.1:8182|' "$SRT/conf/rest-server.properties" \
+            || echo 'gremlinserver.url=http://127.0.0.1:8182' >> "$SRT/conf/rest-server.properties"
+          grep -q '^rocksdb.data_path=' "$SRT/conf/graphs/hugegraph.properties" \
+            && sed -i "s|^rocksdb.data_path=.*|rocksdb.data_path=$SRT/data|" "$SRT/conf/graphs/hugegraph.properties" \
+            || echo "rocksdb.data_path=$SRT/data" >> "$SRT/conf/graphs/hugegraph.properties"
+          grep -q '^rocksdb.wal_path=' "$SRT/conf/graphs/hugegraph.properties" \
+            && sed -i "s|^rocksdb.wal_path=.*|rocksdb.wal_path=$SRT/wal|" "$SRT/conf/graphs/hugegraph.properties" \
+            || echo "rocksdb.wal_path=$SRT/wal" >> "$SRT/conf/graphs/hugegraph.properties"
+
+          (cd "$SRT" && ./bin/init-store.sh && ./bin/start-hugegraph.sh)
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:8080/graphs >/dev/null 2>&1; then
+              echo "SERVER_UP attempt=$i"
+              break
+            fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8080/graphs
+          echo ""
+          "$RUNTIME/tools/bin/hugegraph" --url http://127.0.0.1:8080 --graph hugegraph gremlin-execute --script 'g.V().count()'
+          echo ""
+
+          HRT="$RUNTIME/hubble"
+          mkdir -p "$HRT/logs" "$HRT/data"
+          sed -i 's|^server.host=.*|server.host=127.0.0.1|' "$HRT/conf/hugegraph-hubble.properties"
+          sed -i 's|^server.port=.*|server.port=8088|' "$HRT/conf/hugegraph-hubble.properties"
+          sed -i 's|^pd.enabled=.*|pd.enabled=false|' "$HRT/conf/hugegraph-hubble.properties"
+          sed -i 's|^server.direct_url=.*|server.direct_url=http://127.0.0.1:8080|' "$HRT/conf/hugegraph-hubble.properties"
+          (cd "$HRT" && ./bin/start-hubble.sh)
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:8088/ >/dev/null 2>&1; then
+              echo "HUBBLE_UP attempt=$i"
+              break
+            fi
+            sleep 2
+          done
+          curl -sfI http://127.0.0.1:8088/ | head -n 5
+
+      - name: Install AI E2E dependencies and Chromium
+        working-directory: ai-e2e
+        run: |
+          npm install --no-audit --no-fund
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          npx playwright install --with-deps chromium
+
+      - name: Run Layer 1 (e2e-inc cold and cached replay)
+        id: layer1
+        continue-on-error: true
+        working-directory: ai-e2e
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          HUBBLE_URL: http://127.0.0.1:8088
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          rm -rf web/.e2e
+          set +e
+          npx --no-install e2e run --config web/e2e.config.ts > out/e2e-inc-cold.log 2>&1
+          COLD_RC=$?
+          npx --no-install e2e run --config web/e2e.config.ts > out/e2e-inc-cached.log 2>&1
+          CACHED_RC=$?
+          set -e
+          echo "COLD_RC=$COLD_RC CACHED_RC=$CACHED_RC"
+          tail -n 30 out/e2e-inc-cold.log
+          echo "--- CACHED ---"
+          tail -n 30 out/e2e-inc-cached.log
+          test "$COLD_RC" -eq 0 && test "$CACHED_RC" -eq 0
+
+      - name: Run Layer 2 (Midscene visual and G6 canvas)
+        id: layer2
+        continue-on-error: true
+        working-directory: ai-e2e
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          HUBBLE_URL: http://127.0.0.1:8088
+          OUT_DIR: ${{ github.workspace }}/ai-e2e/out
+        run: |
+          set -euo pipefail
+          node web/midscene.mjs
+
+      - name: Stop Hubble before CLI E2E
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${RUNTIME:-}" && -x "$RUNTIME/hubble/bin/stop-hubble.sh" ]]; then
+            (cd "$RUNTIME/hubble" && ./bin/stop-hubble.sh) || true
+          fi
+
+      - name: Run Layer 3 (CLI black-box and doc-drift audit)
+        id: layer3
+        continue-on-error: true
+        working-directory: ai-e2e
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          HG_SERVER_URL: http://127.0.0.1:8080
+          HG_LOADER_HOME: ${{ env.RUNTIME }}/loader
+          HG_TOOLS_HOME: ${{ env.RUNTIME }}/tools
+          OUT_DIR: ${{ github.workspace }}/ai-e2e/out
+        run: |
+          set -euo pipefail
+          node cli/run.mjs
+
+      - name: Generate summary report
+        if: ${{ always() }}
+        working-directory: ai-e2e
+        env:
+          OUT_DIR: ${{ github.workspace }}/ai-e2e/out
+        run: |
+          node report.mjs
+          cat out/ai-e2e-summary.md
+
+      - name: Upload AI E2E artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-e2e-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ai-e2e/out/**
+            ai-e2e/web/.e2e/results/**
+            ai-e2e/web/midscene_run/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop HugeGraph Server
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${RUNTIME:-}" && -x "$RUNTIME/server/bin/stop-hugegraph.sh" ]]; then
+            (cd "$RUNTIME/server" && ./bin/stop-hugegraph.sh) || true
+          fi
+
+      - name: Enforce layer gates
+        if: ${{ always() }}
+        run: |
+          echo "layer1=${{ steps.layer1.outcome }} layer2=${{ steps.layer2.outcome }} layer3=${{ steps.layer3.outcome }}"
+          if [[ "${{ steps.layer1.outcome }}" != "success" || "${{ steps.layer2.outcome }}" != "success" || "${{ steps.layer3.outcome }}" != "success" ]]; then
+            exit 1
+          fi
